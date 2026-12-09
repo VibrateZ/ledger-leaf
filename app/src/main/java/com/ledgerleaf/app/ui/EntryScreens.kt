@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.ledgerleaf.app.model.Category
 import com.ledgerleaf.app.model.EntryDraft
 import com.ledgerleaf.app.model.EntryKind
+import com.ledgerleaf.app.model.LedgerEntry
 import com.ledgerleaf.app.model.formatYuan
 import com.ledgerleaf.app.ui.theme.LocalVoxelPalette
 import com.ledgerleaf.app.ui.theme.SquircleShape
@@ -105,6 +106,7 @@ internal fun ManualEntryScreen(
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
     var isLongTerm by rememberSaveable { mutableStateOf(false) }
     var longTermMonthsInput by rememberSaveable { mutableStateOf("12") }
+    var excludeFromIncome by rememberSaveable { mutableStateOf(false) }
     val date = LocalDate.ofEpochDay(dateDay)
     val amountFen = remember(amountInput) { parsePositiveFen(amountInput) }
     val amountInvalid = amountInput.isNotBlank() && amountFen == null
@@ -186,6 +188,12 @@ internal fun ManualEntryScreen(
                                 startDate = date,
                                 editable = !saving,
                             )
+                        } else if (kind == EntryKind.Income) {
+                            ExcludeFromIncomeField(
+                                excluded = excludeFromIncome,
+                                onExcludedChange = { excludeFromIncome = it },
+                                editable = !saving,
+                            )
                         }
                         EntryNoteField(note = note, onNoteChange = { note = it })
                     }
@@ -258,6 +266,7 @@ internal fun ManualEntryScreen(
                                 occurredAt = date.atTime(LocalTime.now()),
                                 note = note.trim(),
                                 kind = kind,
+                                excludeFromIncome = kind == EntryKind.Income && excludeFromIncome,
                                 amortizationMonths = months,
                             ),
                         )
@@ -278,6 +287,329 @@ internal fun ManualEntryScreen(
             onSelect = {
                 dateDay = it.toEpochDay()
                 showDatePicker = false
+            },
+        )
+    }
+}
+
+@Composable
+internal fun EditEntryScreen(
+    entry: LedgerEntry,
+    onSave: (LedgerEntry) -> Unit,
+    onDelete: (Long) -> Unit,
+    onBack: () -> Unit,
+    saving: Boolean = false,
+    saveError: String? = null,
+) {
+    val initialAmountText = remember(entry.id, entry.amountFen) {
+        BigDecimal.valueOf(entry.amountFen, 2).stripTrailingZeros().let { bd ->
+            if (bd.scale() < 0) bd.setScale(0).toPlainString() else bd.toPlainString()
+        }
+    }
+    var amountInput by rememberSaveable(entry.id) { mutableStateOf(initialAmountText) }
+    var merchant by rememberSaveable(entry.id) { mutableStateOf(entry.merchant) }
+    var note by rememberSaveable(entry.id) { mutableStateOf(entry.note) }
+    var category by rememberSaveable(entry.id) { mutableStateOf(entry.category) }
+    var kind by rememberSaveable(entry.id) { mutableStateOf(entry.kind) }
+    var dateDay by rememberSaveable(entry.id) { mutableLongStateOf(entry.occurredAt.toLocalDate().toEpochDay()) }
+    var showDatePicker by rememberSaveable(entry.id) { mutableStateOf(false) }
+    var isLongTerm by rememberSaveable(entry.id) { mutableStateOf(entry.isLongTermExpense) }
+    var longTermMonthsInput by rememberSaveable(entry.id) {
+        mutableStateOf(if (entry.isLongTermExpense) entry.amortizationMonths.toString() else "12")
+    }
+    var excludeFromIncome by rememberSaveable(entry.id) { mutableStateOf(entry.excludeFromIncome) }
+    var confirmDelete by rememberSaveable(entry.id) { mutableStateOf(false) }
+
+    val date = LocalDate.ofEpochDay(dateDay)
+    val amountFen = remember(amountInput) { parsePositiveFen(amountInput) }
+    val amountInvalid = amountInput.isNotBlank() && amountFen == null
+    val parsedLongTermMonths = longTermMonthsInput.trim().toIntOrNull()?.takeIf { it in 2..120 }
+    val longTermInvalid = kind == EntryKind.Expense && isLongTerm && parsedLongTermMonths == null
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    val voxel = LocalVoxelPalette.current
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    Box(Modifier.fillMaxSize().imePadding()) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 540.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = topInset + 76.dp,
+                        bottom = bottomInset + 116.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                VoxelSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = VoxelShapes.Card,
+                    tier = VoxelTier.Card,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        EntryKindSelector(kind = kind, onKindChange = { kind = it })
+                        OutlinedTextField(
+                            value = amountInput,
+                            onValueChange = { amountInput = it },
+                            label = { Text("金额") },
+                            prefix = { Text("¥", style = type.headlineSmall.amount) },
+                            textStyle = type.headlineSmall.amount,
+                            supportingText = if (amountInvalid) {
+                                { Text("请输入大于零且最多两位小数的有效金额") }
+                            } else null,
+                            isError = amountInvalid,
+                            enabled = !saving,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Next,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = entryFieldShape,
+                            colors = entryTextFieldColors(),
+                        )
+                        OutlinedTextField(
+                            value = merchant,
+                            onValueChange = { merchant = it },
+                            label = { Text("商户") },
+                            placeholder = { Text("可填写或修改商户名称") },
+                            enabled = !saving,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = entryFieldShape,
+                            colors = entryTextFieldColors(),
+                        )
+                        EntryCategoryField(category = category, onCategoryChange = { category = it })
+                        EntryDateField(date = date, onClick = { if (!saving) showDatePicker = true })
+                        when (kind) {
+                            EntryKind.Expense -> LongTermExpenseField(
+                                enabled = isLongTerm,
+                                onEnabledChange = { isLongTerm = it },
+                                monthsInput = longTermMonthsInput,
+                                onMonthsInputChange = { longTermMonthsInput = it },
+                                amountFen = amountFen,
+                                startDate = date,
+                                editable = !saving,
+                            )
+                            EntryKind.Income -> ExcludeFromIncomeField(
+                                excluded = excludeFromIncome,
+                                onExcludedChange = { excludeFromIncome = it },
+                                editable = !saving,
+                            )
+                            EntryKind.Refund -> VoxelSurface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = VoxelShapes.Control,
+                                tier = VoxelTier.Subtle,
+                                extrusion = 2.dp,
+                            ) {
+                                Text(
+                                    text = "退款记录会自动冲减对应月份的支出与预算占用，不会计入本月收入。",
+                                    modifier = Modifier.padding(14.dp),
+                                    style = type.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        EntryNoteField(note = note, onNoteChange = { note = it })
+                        if (entry.provider.isNotBlank() || entry.tradeRef.isNotBlank()) {
+                            HorizontalDivider(color = voxel.outline.copy(alpha = 0.2f))
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = buildString {
+                                        append("来源：")
+                                        if (entry.provider.isNotBlank()) append("${entry.provider} · ")
+                                        append(entry.source.label)
+                                    },
+                                    style = type.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                if (entry.tradeRef.isNotBlank()) {
+                                    Text(
+                                        text = "单号：${entry.tradeRef}",
+                                        style = type.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VoxelSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = VoxelShapes.Row,
+                    tier = VoxelTier.Subtle,
+                    extrusion = 2.dp,
+                    onClick = if (!saving) {
+                        { confirmDelete = true }
+                    } else null,
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "删除这条账单",
+                            style = type.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.error,
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        0f to voxel.fadeEnd,
+                        0.76f to voxel.fadeMid,
+                        1f to Color.Transparent,
+                    ),
+                )
+                .statusBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier.widthIn(max = 540.dp).fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                VoxelIconButton(onClick = onBack, size = 44.dp) {
+                    Icon(
+                        imageVector = VoxelIcons.Back,
+                        contentDescription = "返回账本",
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+                Text(
+                    "编辑账单",
+                    modifier = Modifier.weight(1f),
+                    style = type.titleLarge.copy(fontWeight = FontWeight.Bold),
+                )
+                VoxelPillButton(
+                    onClick = { confirmDelete = true },
+                    enabled = !saving,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        "删除",
+                        style = type.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.error,
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.38f to voxel.fadeMid,
+                        1f to voxel.fadeEnd,
+                    ),
+                )
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier.widthIn(max = 500.dp).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (saveError != null) {
+                    Text(saveError, style = type.bodySmall, color = colors.error)
+                }
+                VoxelPrimaryButton(
+                    onClick = {
+                        val fen = amountFen ?: return@VoxelPrimaryButton
+                        val months = if (kind == EntryKind.Expense && isLongTerm) {
+                            parsedLongTermMonths ?: return@VoxelPrimaryButton
+                        } else 0
+                        onSave(
+                            entry.copy(
+                                merchant = merchant.trim(),
+                                amountFen = fen,
+                                category = category,
+                                occurredAt = date.atTime(entry.occurredAt.toLocalTime()),
+                                note = note.trim(),
+                                kind = kind,
+                                excludeFromIncome = kind == EntryKind.Income && excludeFromIncome,
+                                amortizationMonths = months,
+                            ),
+                        )
+                    },
+                    enabled = !saving && amountFen != null && !longTermInvalid,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("保存修改", style = type.titleSmall.copy(fontWeight = FontWeight.Bold))
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        EntryDatePicker(
+            date = date,
+            onDismiss = { showDatePicker = false },
+            onSelect = {
+                dateDay = it.toEpochDay()
+                showDatePicker = false
+            },
+        )
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { if (!saving) confirmDelete = false },
+            shape = VoxelShapes.Card,
+            containerColor = voxel.cardSurface,
+            titleContentColor = colors.onSurface,
+            textContentColor = colors.onSurfaceVariant,
+            title = { Text("删除这条账单？", style = type.titleLarge.copy(fontWeight = FontWeight.Bold)) },
+            text = {
+                Text(
+                    "删除「${entry.merchant.ifBlank { entry.category.label }} · ${formatYuan(entry.amountFen)}」后将无法恢复，月度统计与预算结余会同步更新。",
+                    style = type.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onDelete(entry.id)
+                    },
+                    enabled = !saving,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
+                ) {
+                    Text("确认删除", style = type.labelLarge.copy(fontWeight = FontWeight.Bold))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmDelete = false },
+                    enabled = !saving,
+                ) {
+                    Text("取消", style = type.labelLarge)
+                }
             },
         )
     }
@@ -345,6 +677,7 @@ internal fun ConfirmEntryContent(
     var longTermMonthsInput by rememberSaveable(draft) {
         mutableStateOf(if (draft.amortizationMonths > 1) draft.amortizationMonths.toString() else "12")
     }
+    var excludeFromIncome by rememberSaveable(draft) { mutableStateOf(draft.excludeFromIncome) }
     val parsedLongTermMonths = longTermMonthsInput.trim().toIntOrNull()?.takeIf { it in 2..120 }
     val longTermInvalid = draft.kind == EntryKind.Expense && isLongTerm && parsedLongTermMonths == null
     val colors = MaterialTheme.colorScheme
@@ -396,6 +729,12 @@ internal fun ConfirmEntryContent(
                 startDate = draft.occurredAt.toLocalDate(),
                 editable = !saving,
             )
+        } else if (draft.kind == EntryKind.Income) {
+            ExcludeFromIncomeField(
+                excluded = excludeFromIncome,
+                onExcludedChange = { excludeFromIncome = it },
+                editable = !saving,
+            )
         }
         EntryNoteField(note = note, onNoteChange = { note = it }, maxLines = 3)
         if (saveError != null) {
@@ -412,6 +751,7 @@ internal fun ConfirmEntryContent(
                         category = category,
                         note = note.trim(),
                         amortizationMonths = months,
+                        excludeFromIncome = draft.kind == EntryKind.Income && excludeFromIncome,
                     ),
                 )
             },
@@ -622,6 +962,49 @@ private fun LongTermExpenseField(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExcludeFromIncomeField(
+    excluded: Boolean,
+    onExcludedChange: (Boolean) -> Unit,
+    editable: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+
+    VoxelSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = VoxelShapes.Control,
+        tier = VoxelTier.Subtle,
+        extrusion = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("不计入收入统计", style = type.titleSmall.copy(fontWeight = FontWeight.Bold))
+                Text(
+                    if (excluded) "保留在明细中，但不会计入首页「本月收入」" else "适合用于预算的工资或垫付回款，避免干扰收入汇总",
+                    style = type.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            VoxelPillButton(
+                selected = excluded,
+                enabled = editable,
+                onClick = { onExcludedChange(!excluded) },
+                contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    if (excluded) "已排除" else "不计入收入",
+                    style = type.labelMedium.copy(fontWeight = FontWeight.Bold),
+                )
             }
         }
     }

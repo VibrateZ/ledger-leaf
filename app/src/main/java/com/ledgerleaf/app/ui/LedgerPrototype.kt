@@ -46,6 +46,7 @@ import com.ledgerleaf.app.model.DemoLedgerData
 import com.ledgerleaf.app.model.EntryDraft
 import com.ledgerleaf.app.model.EntryKind
 import com.ledgerleaf.app.model.EntrySource
+import com.ledgerleaf.app.model.LedgerEntry
 import com.ledgerleaf.app.ui.theme.AppearanceMode
 import com.ledgerleaf.app.ui.theme.LedgerMotion
 import com.ledgerleaf.app.ui.theme.LedgerPalette
@@ -60,7 +61,7 @@ import java.time.LocalDateTime
 import kotlinx.coroutines.launch
 
 internal enum class LedgerScreenRoute {
-    Ledger, Review, Settings, Manual, Filter, Import,
+    Ledger, Review, Settings, Manual, Edit, Filter, Import,
 }
 
 internal data class LedgerTab(
@@ -89,8 +90,8 @@ internal data class LiveLedger(
     val discard: suspend (String) -> Boolean,
     val setMonthlyBudget: suspend (Long) -> Unit,
     val importHistorical: suspend (List<EntryDraft>) -> ImportCommitResult,
-    val setLongTermAmortization: suspend (Long, Int) -> Boolean,
-    val setExcludeFromIncome: suspend (Long, Boolean) -> Boolean,
+    val updateEntry: suspend (LedgerEntry) -> Boolean,
+    val deleteEntry: suspend (Long) -> Boolean,
 )
 
 private data class IntakeConfirmation(val draft: EntryDraft, val receiptKey: String? = null)
@@ -132,6 +133,7 @@ internal fun LedgerPrototype(
         var confirmation by remember { mutableStateOf<IntakeConfirmation?>(null) }
         var categories by remember { mutableStateOf(emptySet<Category>()) }
         var ledgerPeriod by rememberSaveable { mutableStateOf(LedgerPeriod.Day) }
+        var editingEntryId by rememberSaveable { mutableStateOf<Long?>(null) }
         var lastOpenedReceipt by rememberSaveable { mutableStateOf<String?>(null) }
         var editingBudget by rememberSaveable { mutableStateOf(false) }
         var demoBudgetFen by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -164,6 +166,12 @@ internal fun LedgerPrototype(
         fun openManual() {
             writeError = null
             panel = LedgerScreenRoute.Manual
+        }
+
+        fun openEdit(entry: LedgerEntry) {
+            writeError = null
+            editingEntryId = entry.id
+            panel = LedgerScreenRoute.Edit
         }
 
         fun openImport() {
@@ -205,7 +213,12 @@ internal fun LedgerPrototype(
                 menuOpen = false
             } else if (!writing) {
                 writeError = null
-                if (panel != null) panel = null else tab = LedgerScreenRoute.Ledger
+                if (panel != null) {
+                    if (panel == LedgerScreenRoute.Edit) editingEntryId = null
+                    panel = null
+                } else {
+                    tab = LedgerScreenRoute.Ledger
+                }
             }
         }
 
@@ -256,6 +269,57 @@ internal fun LedgerPrototype(
                             saving = writing,
                             saveError = writeError,
                         )
+                        LedgerScreenRoute.Edit -> {
+                            val target = ledger.firstOrNull { it.id == editingEntryId }
+                            if (target == null) {
+                                LaunchedEffect(Unit) {
+                                    editingEntryId = null
+                                    panel = null
+                                }
+                            } else {
+                                EditEntryScreen(
+                                    entry = target,
+                                    onSave = { updated ->
+                                        if (panel == LedgerScreenRoute.Edit) {
+                                            if (live == null) {
+                                                demoLedger = demoLedger.map { if (it.id == updated.id) updated else it }
+                                                    .sortedByDescending { it.occurredAt }
+                                                editingEntryId = null
+                                                panel = null
+                                            } else {
+                                                persist({ live.updateEntry(updated) }) {
+                                                    editingEntryId = null
+                                                    panel = null
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onDelete = { id ->
+                                        if (panel == LedgerScreenRoute.Edit) {
+                                            if (live == null) {
+                                                demoLedger = demoLedger.filterNot { it.id == id }
+                                                editingEntryId = null
+                                                panel = null
+                                            } else {
+                                                persist({ live.deleteEntry(id) }) {
+                                                    editingEntryId = null
+                                                    panel = null
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onBack = {
+                                        if (!writing) {
+                                            writeError = null
+                                            editingEntryId = null
+                                            panel = null
+                                        }
+                                    },
+                                    saving = writing,
+                                    saveError = writeError,
+                                )
+                            }
+                        }
                         LedgerScreenRoute.Filter -> CategoryFilterScreen(
                             selected = categories,
                             onApply = {
@@ -349,28 +413,7 @@ internal fun LedgerPrototype(
                                     onEnableNotifications = if (live?.notificationAccess == false) {
                                         { tab = LedgerScreenRoute.Settings }
                                     } else null,
-                                    onSetLongTermAmortization = { entryId, months ->
-                                        if (live == null) {
-                                            demoLedger = demoLedger.map { entry ->
-                                                if (entry.id == entryId && entry.kind == EntryKind.Expense) {
-                                                    entry.copy(amortizationMonths = months)
-                                                } else entry
-                                            }
-                                        } else {
-                                            persist({ live.setLongTermAmortization(entryId, months) }) {}
-                                        }
-                                    },
-                                    onSetExcludeFromIncome = { entryId, exclude ->
-                                        if (live == null) {
-                                            demoLedger = demoLedger.map { entry ->
-                                                if (entry.id == entryId && entry.kind == EntryKind.Income) {
-                                                    entry.copy(excludeFromIncome = exclude)
-                                                } else entry
-                                            }
-                                        } else {
-                                            persist({ live.setExcludeFromIncome(entryId, exclude) }) {}
-                                        }
-                                    },
+                                    onEditEntry = ::openEdit,
                                 )
                                 LedgerScreenRoute.Review -> ReviewScreen(ledger)
                                 LedgerScreenRoute.Settings -> LedgerSettingsScreen(

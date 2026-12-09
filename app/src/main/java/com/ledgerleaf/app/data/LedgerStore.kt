@@ -84,6 +84,7 @@ class LedgerStore private constructor(context: Context) {
                 category = draft.category,
                 note = draft.note.trim(),
                 amortizationMonths = if (original.kind == EntryKind.Expense) draft.amortizationMonths else 0,
+                excludeFromIncome = original.kind == EntryKind.Income && draft.excludeFromIncome,
             )
             db.insertOrThrow("ledger_entries", null, confirmedDraft.values())
             db.delete("pending_receipts", "receipt_key = ?", arrayOf(key))
@@ -166,29 +167,29 @@ class LedgerStore private constructor(context: Context) {
         }
     }
 
-    suspend fun setLongTermAmortization(entryId: Long, months: Int): Boolean {
-        require(months == 0 || months in 2..120)
+    suspend fun updateEntry(entry: LedgerEntry): Boolean {
+        require(entry.amountFen > 0)
+        val normalizedMonths = if (entry.kind == EntryKind.Expense && entry.amortizationMonths > 1) {
+            entry.amortizationMonths.coerceIn(2, 120)
+        } else 0
+        val normalizedExclude = entry.kind == EntryKind.Income && entry.excludeFromIncome
         return write(refreshIf = { it }) { db ->
-            val values = ContentValues().apply { put("amortization_months", months) }
-            db.update(
-                "ledger_entries",
-                values,
-                "id = ? AND kind = ?",
-                arrayOf(entryId.toString(), EntryKind.Expense.name),
-            ) > 0
+            val values = ContentValues().apply {
+                put("merchant", entry.merchant.trim())
+                put("amount_fen", entry.amountFen)
+                put("category", entry.category.name)
+                put("occurred_at", entry.occurredAt.toString())
+                put("note", entry.note.trim())
+                put("kind", entry.kind.name)
+                put("exclude_from_income", if (normalizedExclude) 1 else 0)
+                put("amortization_months", normalizedMonths)
+            }
+            db.update("ledger_entries", values, "id = ?", arrayOf(entry.id.toString())) > 0
         }
     }
 
-    suspend fun setExcludeFromIncome(entryId: Long, exclude: Boolean): Boolean {
-        return write(refreshIf = { it }) { db ->
-            val values = ContentValues().apply { put("exclude_from_income", if (exclude) 1 else 0) }
-            db.update(
-                "ledger_entries",
-                values,
-                "id = ? AND kind = ?",
-                arrayOf(entryId.toString(), EntryKind.Income.name),
-            ) > 0
-        }
+    suspend fun deleteEntry(entryId: Long): Boolean = write(refreshIf = { it }) { db ->
+        db.delete("ledger_entries", "id = ?", arrayOf(entryId.toString())) > 0
     }
 
     private suspend fun <T> write(

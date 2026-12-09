@@ -31,20 +31,12 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,7 +59,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,7 +97,6 @@ private val ledgerMonth = DateTimeFormatter.ofPattern("yyyy 年 M 月", Locale.S
 private val compactMonth = DateTimeFormatter.ofPattern("yyyy年M月", Locale.SIMPLIFIED_CHINESE)
 private val shortWeekday = DateTimeFormatter.ofPattern("E", Locale.SIMPLIFIED_CHINESE)
 private val monthDayOnly = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE)
-private val longTermPresets = listOf(2, 3, 6, 12, 24, 36)
 
 @Composable
 internal fun LedgerScreen(
@@ -125,8 +115,7 @@ internal fun LedgerScreen(
     modifier: Modifier = Modifier,
     pendingCount: Int = 0,
     onEnableNotifications: (() -> Unit)? = null,
-    onSetLongTermAmortization: (Long, Int) -> Unit = { _, _ -> },
-    onSetExcludeFromIncome: (Long, Boolean) -> Unit = { _, _ -> },
+    onEditEntry: (LedgerEntry) -> Unit = {},
 ) {
     val today = LocalDate.now()
     val month = YearMonth.from(today)
@@ -191,10 +180,6 @@ internal fun LedgerScreen(
     val trend = remember(filteredEntries, period, today, chartWindowStarts) {
         spendingTrend(filteredEntries, period, today, chartWindowStarts)
     }
-    var inspectedEntryId by rememberSaveable { mutableStateOf<Long?>(null) }
-    val inspectedEntry = remember(entries, inspectedEntryId) {
-        inspectedEntryId?.let { id -> entries.firstOrNull { it.id == id } }
-    }
     val haptics = LocalHapticFeedback.current
 
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -237,7 +222,7 @@ internal fun LedgerScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("账单明细", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
                     Text(
-                        "点击柱状图或左右滑动切换，长按条目可调整分摊/排除收入",
+                        "点击柱状图或左右滑动切换，长按条目可修改、分摊或删除",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                     )
@@ -336,7 +321,7 @@ internal fun LedgerScreen(
                         appliedCategoriesEmpty = appliedCategories.isEmpty(),
                         onLongPressEntry = { entry ->
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            inspectedEntryId = entry.id
+                            onEditEntry(entry)
                         },
                     )
                     LedgerPeriod.Week -> WeekLedgerPage(
@@ -346,7 +331,7 @@ internal fun LedgerScreen(
                         currentMonth = month,
                         onLongPressEntry = { entry ->
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            inspectedEntryId = entry.id
+                            onEditEntry(entry)
                         },
                     )
                     LedgerPeriod.Month -> MonthLedgerPage(
@@ -356,28 +341,12 @@ internal fun LedgerScreen(
                         currentMonth = month,
                         onLongPressEntry = { entry ->
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            inspectedEntryId = entry.id
+                            onEditEntry(entry)
                         },
                     )
                 }
             }
         }
-    }
-
-    inspectedEntry?.let { entry ->
-        EntryLongPressSheet(
-            entry = entry,
-            currentMonth = month,
-            onApplyLongTerm = { months ->
-                onSetLongTermAmortization(entry.id, months)
-                inspectedEntryId = null
-            },
-            onToggleExcludeIncome = { exclude ->
-                onSetExcludeFromIncome(entry.id, exclude)
-                inspectedEntryId = null
-            },
-            onDismiss = { inspectedEntryId = null },
-        )
     }
 }
 
@@ -942,333 +911,6 @@ private fun EntryTagPill(
             color = contentColor,
             maxLines = 1,
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-private fun EntryLongPressSheet(
-    entry: LedgerEntry,
-    currentMonth: YearMonth,
-    onApplyLongTerm: (Int) -> Unit,
-    onToggleExcludeIncome: (Boolean) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val colors = MaterialTheme.colorScheme
-    val type = MaterialTheme.typography
-    val voxel = LocalVoxelPalette.current
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = voxel.cardSurface,
-        contentColor = colors.onSurface,
-        tonalElevation = 0.dp,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 8.dp)
-                    .size(width = 40.dp, height = 5.dp)
-                    .clip(VoxelShapes.Brick)
-                    .background(voxel.outline.copy(alpha = 0.35f)),
-            )
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 22.dp, end = 22.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            when (entry.kind) {
-                EntryKind.Expense -> {
-                    var monthsInput by rememberSaveable(entry.id) {
-                        mutableStateOf(if (entry.isLongTermExpense) entry.amortizationMonths.toString() else "12")
-                    }
-                    val parsedMonths = monthsInput.trim().toIntOrNull()?.takeIf { it in 2..120 }
-                    val previewEntry = remember(entry, parsedMonths) {
-                        entry.copy(amortizationMonths = parsedMonths ?: 0)
-                    }
-
-                    Text(
-                        if (entry.isLongTermExpense) "调整长期支出分摊" else "添加到「长期支出」",
-                        style = type.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    )
-                    Text(
-                        "设定预计生效时长后，将按月均摊计入有效期内每月的「本月支出」与预算，避免单笔大额消费一次性挤占当月预算。",
-                        style = type.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    VoxelSurface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = VoxelShapes.Control,
-                        tier = VoxelTier.Subtle,
-                        extrusion = 2.dp,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    entry.merchant.ifBlank { entry.category.label },
-                                    style = type.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    "${entry.category.label} · ${entry.occurredAt.format(ledgerDateTime)}",
-                                    style = type.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                )
-                            }
-                            Text(
-                                formatYuan(entry.amountFen),
-                                style = type.titleMedium.amount.copy(fontWeight = FontWeight.ExtraBold),
-                            )
-                        }
-                    }
-
-                    Text("选择预计生效时长（月）", style = type.labelLarge.copy(fontWeight = FontWeight.Bold))
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (preset in longTermPresets) {
-                            val selected = parsedMonths == preset
-                            VoxelPillButton(
-                                selected = selected,
-                                onClick = { monthsInput = preset.toString() },
-                                contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
-                            ) {
-                                Text(
-                                    text = when (preset) {
-                                        12 -> "12 个月 (1年)"
-                                        24 -> "24 个月 (2年)"
-                                        36 -> "36 个月 (3年)"
-                                        else -> "$preset 个月"
-                                    },
-                                    style = type.labelMedium.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = monthsInput,
-                        onValueChange = { raw -> monthsInput = raw.filter(Char::isDigit).take(3) },
-                        label = { Text("自定义生效月数（2–120 个月）") },
-                        suffix = { Text("个月") },
-                        singleLine = true,
-                        isError = monthsInput.isNotBlank() && parsedMonths == null,
-                        supportingText = if (monthsInput.isNotBlank() && parsedMonths == null) {
-                            { Text("请输入 2 到 120 之间的整数月数") }
-                        } else null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        shape = SquircleShape(16.dp, 0.72f),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.primary,
-                            unfocusedBorderColor = voxel.outline.copy(alpha = 0.55f),
-                            focusedContainerColor = voxel.cardAltSurface,
-                            unfocusedContainerColor = voxel.cardAltSurface,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    if (parsedMonths != null) {
-                        val monthlyShare = previewEntry.monthlyShareFen(previewEntry.startMonth)
-                        val dailyCost = previewEntry.dailyAmortizedFen()
-                        VoxelSurface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = VoxelShapes.Control,
-                            tier = VoxelTier.Subtle,
-                            extrusion = 2.dp,
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text("生效周期", style = type.bodySmall, color = colors.onSurfaceVariant)
-                                    Text(
-                                        "${previewEntry.startMonth.format(compactMonth)} ～ ${previewEntry.endMonth.format(compactMonth)}",
-                                        style = type.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text("每月分摊成本", style = type.bodySmall, color = colors.onSurfaceVariant)
-                                    Text(
-                                        "${formatYuan(monthlyShare)} / 月",
-                                        style = type.titleSmall.amount.copy(fontWeight = FontWeight.Bold),
-                                        color = colors.primary,
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text("折合日均成本", style = type.bodySmall, color = colors.onSurfaceVariant)
-                                    Text(
-                                        "${formatYuan(dailyCost)} / 天",
-                                        style = type.bodySmall.amount.copy(fontWeight = FontWeight.Bold),
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    VoxelPrimaryButton(
-                        onClick = { parsedMonths?.let(onApplyLongTerm) },
-                        enabled = parsedMonths != null,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            if (entry.isLongTermExpense) "保存长期分摊时长" else "添加到长期支出",
-                            style = type.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        )
-                    }
-                    if (entry.isLongTermExpense) {
-                        TextButton(
-                            onClick = { onApplyLongTerm(0) },
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                            colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
-                        ) {
-                            Text("移出长期支出（恢复单月全额记账）")
-                        }
-                    }
-                }
-
-                EntryKind.Income -> {
-                    val excluded = entry.excludeFromIncome
-                    Text(
-                        "收入统计设置",
-                        style = type.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    )
-                    VoxelSurface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = VoxelShapes.Control,
-                        tier = VoxelTier.Subtle,
-                        extrusion = 2.dp,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    entry.merchant.ifBlank { entry.category.label },
-                                    style = type.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    "${entry.category.label} · ${entry.occurredAt.format(ledgerDateTime)}",
-                                    style = type.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                )
-                                Text(
-                                    if (excluded) "当前状态：已设为「不计入收入」" else "当前状态：计入本月收入统计",
-                                    style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (excluded) voxel.warmAccent else voxel.positiveAccent,
-                                )
-                            }
-                            Text(
-                                "+${formatYuan(entry.amountFen)}",
-                                style = type.titleMedium.amount.copy(fontWeight = FontWeight.ExtraBold),
-                                color = if (excluded) colors.onSurfaceVariant else voxel.positiveAccent,
-                            )
-                        }
-                    }
-                    Text(
-                        "设为「不计入收入」后，该笔记录仍会完整保留在账单明细中，但不会计入首页「本月收入」汇总，避免用于预算的工资或垫付回款干扰收入统计。",
-                        style = type.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    VoxelPrimaryButton(
-                        onClick = { onToggleExcludeIncome(!excluded) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            if (excluded) "恢复计入收入" else "不计入收入",
-                            style = type.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        )
-                    }
-                }
-
-                EntryKind.Refund -> {
-                    Text(
-                        "退款冲减详情",
-                        style = type.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    )
-                    VoxelSurface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = VoxelShapes.Control,
-                        tier = VoxelTier.Subtle,
-                        extrusion = 2.dp,
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    entry.merchant.ifBlank { "退款记录" },
-                                    style = type.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    "+${formatYuan(entry.amountFen)}",
-                                    style = type.titleMedium.amount.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = voxel.positiveAccent,
-                                )
-                            }
-                            HorizontalDivider(color = voxel.outline.copy(alpha = 0.22f))
-                            Text(
-                                "${entry.category.label} · ${entry.occurredAt.format(ledgerDateTime)}",
-                                style = type.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                            if (entry.note.isNotBlank()) {
-                                Text("备注：${entry.note}", style = type.bodySmall, color = colors.onSurfaceVariant)
-                            }
-                            if (entry.tradeRef.isNotBlank()) {
-                                Text("单号：${entry.tradeRef}", style = type.labelSmall, color = colors.onSurfaceVariant)
-                            }
-                        }
-                    }
-                    Text(
-                        "该笔退款已自动冲减 ${entry.startMonth.format(compactMonth)} 的支出与预算占用，不会计入本月收入。",
-                        style = type.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    VoxelPillButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.align(Alignment.End),
-                    ) {
-                        Text("知道了", style = type.labelLarge.copy(fontWeight = FontWeight.Bold))
-                    }
-                }
-            }
-        }
     }
 }
 

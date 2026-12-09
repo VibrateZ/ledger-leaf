@@ -87,8 +87,8 @@ class MainActivity : ComponentActivity() {
                     discard = store::discard,
                     setMonthlyBudget = store::setMonthlyBudget,
                     importHistorical = store::importHistorical,
-                    setLongTermAmortization = store::setLongTermAmortization,
-                    setExcludeFromIncome = store::setExcludeFromIncome,
+                    updateEntry = store::updateEntry,
+                    deleteEntry = store::deleteEntry,
                 ),
             )
         }
