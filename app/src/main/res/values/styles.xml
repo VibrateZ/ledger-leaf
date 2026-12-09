@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">随手账</string>
+    <string name="payment_notification_service">随手账 · 支付通知</string>
+    <style name="Theme.Ledger" parent="android:style/Theme.Material.Light.NoActionBar" />
+</resources>

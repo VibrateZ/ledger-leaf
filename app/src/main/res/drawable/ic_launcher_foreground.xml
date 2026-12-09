@@ -1,0 +1,56 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 3D Extruded Continuous-Squircle Base Shadow -->
+    <path
+        android:fillColor="#0B2A32"
+        android:pathData="M43,31 L65,31 C76.5,31 80,34.5 80,46 L80,68 C80,79.5 76.5,83 65,83 L43,83 C31.5,83 28,79.5 28,68 L28,46 C28,34.5 31.5,31 43,31 Z" />
+    <!-- Continuous-Squircle Ivory Voxel Ledger Slab -->
+    <path
+        android:fillColor="#FFFDF7"
+        android:strokeColor="#16222B"
+        android:strokeWidth="2.6"
+        android:strokeLineJoin="round"
+        android:pathData="M43,25 L65,25 C76.5,25 80,28.5 80,40 L80,62 C80,73.5 76.5,77 65,77 L43,77 C31.5,77 28,73.5 28,62 L28,40 C28,28.5 31.5,25 43,25 Z" />
+    <!-- Top specular rim accent -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.85"
+        android:pathData="M43,26.6 L65,26.6 C74,26.6 77.6,29.2 78.2,35 L29.8,35 C30.4,29.2 34,26.6 43,26.6 Z" />
+
+    <!-- 3D Isometric Voxel Mint-Jade Cube (LedgerLeaf emblem) -->
+    <!-- Top face -->
+    <path
+        android:fillColor="#34D399"
+        android:strokeColor="#16222B"
+        android:strokeWidth="2.2"
+        android:strokeLineJoin="round"
+        android:pathData="M54,33 L68,40.5 L54,48 L40,40.5 Z" />
+    <!-- Left face -->
+    <path
+        android:fillColor="#10B981"
+        android:strokeColor="#16222B"
+        android:strokeWidth="2.2"
+        android:strokeLineJoin="round"
+        android:pathData="M40,40.5 L54,48 L54,62 L40,54.5 Z" />
+    <!-- Right face -->
+    <path
+        android:fillColor="#059669"
+        android:strokeColor="#16222B"
+        android:strokeWidth="2.2"
+        android:strokeLineJoin="round"
+        android:pathData="M68,40.5 L54,48 L54,62 L68,54.5 Z" />
+
+    <!-- Ledger Bar + Golden Voxel Coin Accent at bottom -->
+    <path
+        android:fillColor="#00687A"
+        android:pathData="M39.5,66.5 L57.5,66.5 C59.2,66.5 60,67.3 60,69 C60,70.7 59.2,71.5 57.5,71.5 L39.5,71.5 C37.8,71.5 37,70.7 37,69 C37,67.3 37.8,66.5 39.5,66.5 Z" />
+    <path
+        android:fillColor="#FBBF24"
+        android:strokeColor="#16222B"
+        android:strokeWidth="1.9"
+        android:strokeLineJoin="round"
+        android:pathData="M66,65.5 L69,65.5 C71.2,65.5 72,66.3 72,68.5 L72,69.5 C72,71.7 71.2,72.5 69,72.5 L66,72.5 C63.8,72.5 63,71.7 63,69.5 L63,68.5 C63,66.3 63.8,65.5 66,65.5 Z" />
+</vector>

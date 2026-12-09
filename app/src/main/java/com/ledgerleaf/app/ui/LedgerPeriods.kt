@@ -1,0 +1,107 @@
+package com.ledgerleaf.app.ui
+
+import com.ledgerleaf.app.model.EntryKind
+import com.ledgerleaf.app.model.LedgerEntry
+import com.ledgerleaf.app.model.monthlyTotals
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
+import java.util.Locale
+
+private val dayLabel = DateTimeFormatter.ofPattern("M月d日 E", Locale.SIMPLIFIED_CHINESE)
+private val dayLabelWithYear = DateTimeFormatter.ofPattern("yyyy年M月d日 E", Locale.SIMPLIFIED_CHINESE)
+private val dateLabel = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE)
+private val dateLabelWithYear = DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.SIMPLIFIED_CHINESE)
+private val monthLabel = DateTimeFormatter.ofPattern("yyyy年M月", Locale.SIMPLIFIED_CHINESE)
+
+internal enum class LedgerPeriod(
+    val label: String,
+    val trendTitle: String,
+    private val bucketCount: Int,
+    private val unit: ChronoUnit,
+) {
+    Day("日", "日消费趋势", 7, ChronoUnit.DAYS),
+    Week("周", "周消费趋势", 6, ChronoUnit.WEEKS),
+    Month("月", "月消费趋势", 6, ChronoUnit.MONTHS);
+
+    fun startOf(date: LocalDate): LocalDate = when (this) {
+        Day -> date
+        Week -> date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        Month -> date.withDayOfMonth(1)
+    }
+
+    fun detailLabel(start: LocalDate, today: LocalDate): String = when (this) {
+        Day -> start.format(if (start.year == today.year) dayLabel else dayLabelWithYear)
+        Week -> {
+            val end = start.plusDays(6)
+            val crossesYear = start.year != end.year
+            val startFormat = if (crossesYear || start.year != today.year) dateLabelWithYear else dateLabel
+            val endFormat = if (crossesYear) dateLabelWithYear else dateLabel
+            "${start.format(startFormat)}–${end.format(endFormat)}"
+        }
+        Month -> start.format(monthLabel)
+    }
+
+    fun axisLabel(start: LocalDate): String = when (this) {
+        Day, Week -> "${start.monthValue}/${start.dayOfMonth}"
+        Month -> "${start.monthValue}月"
+    }
+
+    fun recentStarts(today: LocalDate): List<LocalDate> {
+        val current = startOf(today)
+        return (bucketCount - 1 downTo 0).map { current.minus(it.toLong(), unit) }
+    }
+}
+
+internal data class SpendingBucket(val start: LocalDate, val amountFen: Long)
+
+internal fun spendingTrend(
+    entries: List<LedgerEntry>,
+    period: LedgerPeriod,
+    today: LocalDate,
+): List<SpendingBucket> {
+    val starts = period.recentStarts(today)
+    if (period == LedgerPeriod.Month) {
+        return starts.map { start ->
+            SpendingBucket(start, monthlyTotals(entries, YearMonth.from(start)).expenseFen)
+        }
+    }
+
+    val totals = starts.associateWith { 0L }.toMutableMap()
+    for (entry in entries) {
+        when (entry.kind) {
+            EntryKind.Income -> Unit
+            EntryKind.Refund -> {
+                val start = period.startOf(entry.occurredAt.toLocalDate())
+                val current = totals[start] ?: continue
+                totals[start] = current - entry.amountFen
+            }
+            EntryKind.Expense -> {
+                if (!entry.isLongTermExpense) {
+                    val start = period.startOf(entry.occurredAt.toLocalDate())
+                    val current = totals[start] ?: continue
+                    totals[start] = current + entry.amountFen
+                } else {
+                    val daily = entry.dailyAmortizedFen()
+                    for (bucketStart in starts) {
+                        val activeDays = when (period) {
+                            LedgerPeriod.Day -> if (entry.coversDate(bucketStart)) 1L else 0L
+                            LedgerPeriod.Week -> (0L..6L).count { d ->
+                                val day = bucketStart.plusDays(d)
+                                !day.isAfter(today) && entry.coversDate(day)
+                            }.toLong()
+                            LedgerPeriod.Month -> 0L
+                        }
+                        if (activeDays > 0L) {
+                            totals[bucketStart] = (totals[bucketStart] ?: 0L) + daily * activeDays
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return starts.map { start -> SpendingBucket(start, (totals[start] ?: 0L).coerceAtLeast(0L)) }
+}

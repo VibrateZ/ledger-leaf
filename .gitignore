@@ -1,0 +1,26 @@
+.gradle/
+.kotlin/
+.idea/
+**/build/
+local.properties
+*.iml
+__pycache__/
+*.pyc
+
+# Release signing & credentials (never commit to remote repository)
+RELEASE_SIGNING.md
+*signing*.properties
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+
+# Build outputs, release APKs & local render caches
+artifacts/
+previews/
+*.apk
+*.aab
+**/.render-profile/
+
