@@ -14,10 +14,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,13 +46,12 @@ internal fun SpendingTrendChart(
     period: LedgerPeriod,
     today: LocalDate,
     buckets: List<SpendingBucket>,
+    selectedStart: LocalDate,
+    onSelectStart: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val current = buckets.last()
-    var selectedDay by rememberSaveable(period, current.start) {
-        mutableLongStateOf(current.start.toEpochDay())
-    }
-    val selected = buckets.firstOrNull { it.start.toEpochDay() == selectedDay } ?: current
+    val selected = buckets.firstOrNull { it.start == selectedStart } ?: current
     val peak = buckets.maxOf { it.amountFen }.coerceAtLeast(1L)
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
@@ -135,7 +130,7 @@ internal fun SpendingTrendChart(
                                 .selectable(
                                     selected = isSelected,
                                     role = Role.Tab,
-                                    onClick = { selectedDay = bucket.start.toEpochDay() },
+                                    onClick = { onSelectStart(bucket.start) },
                                 )
                                 .semantics { contentDescription = description },
                             horizontalAlignment = Alignment.CenterHorizontally,

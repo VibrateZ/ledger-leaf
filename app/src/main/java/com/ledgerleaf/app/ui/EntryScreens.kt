@@ -1,10 +1,13 @@
 package com.ledgerleaf.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -78,9 +81,13 @@ import com.ledgerleaf.app.ui.theme.amount
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 private val entryFieldShape = SquircleShape(16.dp, 0.72f)
+private val entryLongTermPresets = listOf(2, 3, 6, 12, 24, 36)
+private val entryCompactMonth = DateTimeFormatter.ofPattern("yyyy年M月")
 
 @Composable
 internal fun ManualEntryScreen(
@@ -96,9 +103,13 @@ internal fun ManualEntryScreen(
     var kind by rememberSaveable { mutableStateOf(EntryKind.Expense) }
     var dateDay by rememberSaveable { mutableLongStateOf(LocalDate.now().toEpochDay()) }
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
+    var isLongTerm by rememberSaveable { mutableStateOf(false) }
+    var longTermMonthsInput by rememberSaveable { mutableStateOf("12") }
     val date = LocalDate.ofEpochDay(dateDay)
     val amountFen = remember(amountInput) { parsePositiveFen(amountInput) }
     val amountInvalid = amountInput.isNotBlank() && amountFen == null
+    val parsedLongTermMonths = longTermMonthsInput.trim().toIntOrNull()?.takeIf { it in 2..120 }
+    val longTermInvalid = kind == EntryKind.Expense && isLongTerm && parsedLongTermMonths == null
     val colors = MaterialTheme.colorScheme
     val voxel = LocalVoxelPalette.current
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -165,6 +176,17 @@ internal fun ManualEntryScreen(
                         )
                         EntryCategoryField(category = category, onCategoryChange = { category = it })
                         EntryDateField(date = date, onClick = { showDatePicker = true })
+                        if (kind == EntryKind.Expense) {
+                            LongTermExpenseField(
+                                enabled = isLongTerm,
+                                onEnabledChange = { isLongTerm = it },
+                                monthsInput = longTermMonthsInput,
+                                onMonthsInputChange = { longTermMonthsInput = it },
+                                amountFen = amountFen,
+                                startDate = date,
+                                editable = !saving,
+                            )
+                        }
                         EntryNoteField(note = note, onNoteChange = { note = it })
                     }
                 }
@@ -227,6 +249,7 @@ internal fun ManualEntryScreen(
                 VoxelPrimaryButton(
                     onClick = {
                         val fen = amountFen ?: return@VoxelPrimaryButton
+                        val months = if (kind == EntryKind.Expense && isLongTerm) parsedLongTermMonths ?: return@VoxelPrimaryButton else 0
                         onSave(
                             EntryDraft(
                                 merchant = merchant.trim(),
@@ -235,10 +258,11 @@ internal fun ManualEntryScreen(
                                 occurredAt = date.atTime(LocalTime.now()),
                                 note = note.trim(),
                                 kind = kind,
+                                amortizationMonths = months,
                             ),
                         )
                     },
-                    enabled = !saving && amountFen != null && merchant.isNotBlank(),
+                    enabled = !saving && amountFen != null && merchant.isNotBlank() && !longTermInvalid,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("保存账单", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
@@ -317,6 +341,12 @@ internal fun ConfirmEntryContent(
     var category by rememberSaveable(draft) { mutableStateOf(draft.category) }
     var note by rememberSaveable(draft) { mutableStateOf(draft.note) }
     var merchant by rememberSaveable(draft) { mutableStateOf(draft.merchant) }
+    var isLongTerm by rememberSaveable(draft) { mutableStateOf(draft.amortizationMonths > 1) }
+    var longTermMonthsInput by rememberSaveable(draft) {
+        mutableStateOf(if (draft.amortizationMonths > 1) draft.amortizationMonths.toString() else "12")
+    }
+    val parsedLongTermMonths = longTermMonthsInput.trim().toIntOrNull()?.takeIf { it in 2..120 }
+    val longTermInvalid = draft.kind == EntryKind.Expense && isLongTerm && parsedLongTermMonths == null
     val colors = MaterialTheme.colorScheme
 
     Column(
@@ -356,13 +386,36 @@ internal fun ConfirmEntryContent(
             onCategoryChange = { category = it },
             suggestion = draft.category,
         )
+        if (draft.kind == EntryKind.Expense) {
+            LongTermExpenseField(
+                enabled = isLongTerm,
+                onEnabledChange = { isLongTerm = it },
+                monthsInput = longTermMonthsInput,
+                onMonthsInputChange = { longTermMonthsInput = it },
+                amountFen = draft.amountFen,
+                startDate = draft.occurredAt.toLocalDate(),
+                editable = !saving,
+            )
+        }
         EntryNoteField(note = note, onNoteChange = { note = it }, maxLines = 3)
         if (saveError != null) {
             Text(saveError, style = MaterialTheme.typography.bodySmall, color = colors.error)
         }
         VoxelPrimaryButton(
-            onClick = { onConfirm(draft.copy(merchant = merchant.trim(), category = category, note = note.trim())) },
-            enabled = !saving,
+            onClick = {
+                val months = if (draft.kind == EntryKind.Expense && isLongTerm) {
+                    parsedLongTermMonths ?: return@VoxelPrimaryButton
+                } else 0
+                onConfirm(
+                    draft.copy(
+                        merchant = merchant.trim(),
+                        category = category,
+                        note = note.trim(),
+                        amortizationMonths = months,
+                    ),
+                )
+            },
+            enabled = !saving && !longTermInvalid,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("确认入账", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
@@ -445,6 +498,132 @@ private fun EntryDetail(label: String, detail: String) {
             modifier = Modifier.widthIn(min = 32.dp),
         )
         Text(detail, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LongTermExpenseField(
+    enabled: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    monthsInput: String,
+    onMonthsInputChange: (String) -> Unit,
+    amountFen: Long?,
+    startDate: LocalDate,
+    editable: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    val voxel = LocalVoxelPalette.current
+    val parsedMonths = monthsInput.trim().toIntOrNull()?.takeIf { it in 2..120 }
+
+    VoxelSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = VoxelShapes.Control,
+        tier = VoxelTier.Subtle,
+        extrusion = 2.dp,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("长期支出分摊", style = type.titleSmall.copy(fontWeight = FontWeight.Bold))
+                    Text(
+                        if (enabled && parsedMonths != null) "按 $parsedMonths 个月均摊计入每月支出与预算" else "大额消费按预计生效时长分摊成本",
+                        style = type.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                VoxelPillButton(
+                    selected = enabled,
+                    enabled = editable,
+                    onClick = { onEnabledChange(!enabled) },
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        if (enabled) "已开启" else "长期支出",
+                        style = type.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = enabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HorizontalDivider(color = voxel.outline.copy(alpha = 0.2f))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (preset in entryLongTermPresets) {
+                            val selected = parsedMonths == preset
+                            VoxelPillButton(
+                                selected = selected,
+                                enabled = editable,
+                                onClick = { onMonthsInputChange(preset.toString()) },
+                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = when (preset) {
+                                        12 -> "12个月(1年)"
+                                        24 -> "24个月(2年)"
+                                        36 -> "36个月(3年)"
+                                        else -> "${preset}个月"
+                                    },
+                                    style = type.labelSmall.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = monthsInput,
+                        onValueChange = { raw -> onMonthsInputChange(raw.filter(Char::isDigit).take(3)) },
+                        label = { Text("分摊时长（2–120 个月）") },
+                        suffix = { Text("个月") },
+                        enabled = editable,
+                        singleLine = true,
+                        isError = monthsInput.isNotBlank() && parsedMonths == null,
+                        supportingText = if (monthsInput.isNotBlank() && parsedMonths == null) {
+                            { Text("请输入 2 到 120 之间的整数月数") }
+                        } else null,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Next,
+                        ),
+                        shape = entryFieldShape,
+                        colors = entryTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    if (parsedMonths != null) {
+                        val startYm = YearMonth.from(startDate)
+                        val endYm = startYm.plusMonths((parsedMonths - 1).toLong())
+                        val previewText = if (amountFen != null && amountFen > 0L) {
+                            val monthly = (amountFen + parsedMonths - 1) / parsedMonths
+                            val days = ChronoUnit.DAYS.between(startDate, startDate.plusMonths(parsedMonths.toLong())).coerceAtLeast(1L)
+                            val daily = (amountFen + days / 2L) / days
+                            "周期 ${startYm.format(entryCompactMonth)}～${endYm.format(entryCompactMonth)} · 约 ${formatYuan(monthly)}/月（日均 ${formatYuan(daily)}）"
+                        } else {
+                            "生效周期：${startYm.format(entryCompactMonth)} ～ ${endYm.format(entryCompactMonth)}"
+                        }
+                        Text(
+                            previewText,
+                            style = type.labelSmall.amount,
+                            color = colors.primary,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

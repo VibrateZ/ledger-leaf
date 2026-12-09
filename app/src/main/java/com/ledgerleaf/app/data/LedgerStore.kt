@@ -83,6 +83,7 @@ class LedgerStore private constructor(context: Context) {
                 merchant = draft.merchant.trim(),
                 category = draft.category,
                 note = draft.note.trim(),
+                amortizationMonths = if (original.kind == EntryKind.Expense) draft.amortizationMonths else 0,
             )
             db.insertOrThrow("ledger_entries", null, confirmedDraft.values())
             db.delete("pending_receipts", "receipt_key = ?", arrayOf(key))

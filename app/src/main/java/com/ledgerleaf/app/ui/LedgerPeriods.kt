@@ -54,16 +54,67 @@ internal enum class LedgerPeriod(
         val current = startOf(today)
         return (bucketCount - 1 downTo 0).map { current.minus(it.toLong(), unit) }
     }
+
+    /**
+     * Returns the chart window of [bucketCount] periods containing [selectedStart].
+     * Defaults to [recentStarts] whenever [selectedStart] is within the latest window.
+     */
+    fun windowStarts(selectedStart: LocalDate, today: LocalDate): List<LocalDate> {
+        val latest = recentStarts(today)
+        if (selectedStart in latest) return latest
+        val normalized = startOf(selectedStart)
+        val anchorEnd = if (normalized.isAfter(latest.last())) normalized else {
+            // Keep selectedStart inside the window (prefer showing a little context on the right up to today)
+            val shiftedEnd = normalized.plus((bucketCount / 2).toLong(), unit)
+            if (shiftedEnd.isAfter(latest.last())) latest.last() else shiftedEnd
+        }
+        return (bucketCount - 1 downTo 0).map { anchorEnd.minus(it.toLong(), unit) }
+    }
 }
 
 internal data class SpendingBucket(val start: LocalDate, val amountFen: Long)
+
+internal fun allPeriodStarts(
+    entries: List<LedgerEntry>,
+    period: LedgerPeriod,
+    today: LocalDate,
+): List<LocalDate> {
+    val latestWindow = period.recentStarts(today)
+    val maxCapSteps = when (period) {
+        LedgerPeriod.Day -> 365L
+        LedgerPeriod.Week -> 104L
+        LedgerPeriod.Month -> 60L
+    }
+    var minStart = latestWindow.first()
+    var maxStart = latestWindow.last()
+    for (entry in entries) {
+        val s = period.startOf(entry.occurredAt.toLocalDate())
+        if (s.isBefore(minStart)) minStart = s
+        if (s.isAfter(maxStart)) maxStart = s
+    }
+    val unit = when (period) {
+        LedgerPeriod.Day -> ChronoUnit.DAYS
+        LedgerPeriod.Week -> ChronoUnit.WEEKS
+        LedgerPeriod.Month -> ChronoUnit.MONTHS
+    }
+    val earliestAllowed = maxStart.minus(maxCapSteps, unit)
+    if (minStart.isBefore(earliestAllowed)) minStart = earliestAllowed
+
+    val result = mutableListOf<LocalDate>()
+    var cursor = minStart
+    while (!cursor.isAfter(maxStart)) {
+        result += cursor
+        cursor = cursor.plus(1L, unit)
+    }
+    return result
+}
 
 internal fun spendingTrend(
     entries: List<LedgerEntry>,
     period: LedgerPeriod,
     today: LocalDate,
+    starts: List<LocalDate> = period.recentStarts(today),
 ): List<SpendingBucket> {
-    val starts = period.recentStarts(today)
     if (period == LedgerPeriod.Month) {
         return starts.map { start ->
             SpendingBucket(start, monthlyTotals(entries, YearMonth.from(start)).expenseFen)

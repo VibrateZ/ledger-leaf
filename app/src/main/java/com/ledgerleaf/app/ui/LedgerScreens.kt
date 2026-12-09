@@ -1,5 +1,6 @@
 package com.ledgerleaf.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -43,11 +46,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,11 +98,14 @@ import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 private val ledgerClock = DateTimeFormatter.ofPattern("HH:mm", Locale.SIMPLIFIED_CHINESE)
 private val ledgerDateTime = DateTimeFormatter.ofPattern("M月d日 HH:mm", Locale.SIMPLIFIED_CHINESE)
 private val ledgerMonth = DateTimeFormatter.ofPattern("yyyy 年 M 月", Locale.SIMPLIFIED_CHINESE)
 private val compactMonth = DateTimeFormatter.ofPattern("yyyy年M月", Locale.SIMPLIFIED_CHINESE)
+private val shortWeekday = DateTimeFormatter.ofPattern("E", Locale.SIMPLIFIED_CHINESE)
+private val monthDayOnly = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE)
 private val longTermPresets = listOf(2, 3, 6, 12, 24, 36)
 
 @Composable
@@ -120,27 +130,70 @@ internal fun LedgerScreen(
 ) {
     val today = LocalDate.now()
     val month = YearMonth.from(today)
+    val scope = rememberCoroutineScope()
     val currentMonthTotals = remember(entries, month) {
         monthlyTotals(entries, month)
     }
     val filteredEntries = remember(entries, appliedCategories) {
         if (appliedCategories.isEmpty()) entries else entries.filter { it.category in appliedCategories }
     }
-    val groups = remember(filteredEntries, period) {
+    val entriesByDate = remember(filteredEntries) {
         filteredEntries.sortedByDescending { it.occurredAt }
-            .groupBy { period.startOf(it.occurredAt.toLocalDate()) }
+            .groupBy { it.occurredAt.toLocalDate() }
     }
-    val trend = remember(filteredEntries, period, today) {
-        spendingTrend(filteredEntries, period, today)
+    val entriesByMonth = remember(filteredEntries) {
+        filteredEntries.sortedByDescending { it.occurredAt }
+            .groupBy { YearMonth.from(it.occurredAt) }
+    }
+    val periodStarts = remember(filteredEntries, period, today) {
+        allPeriodStarts(filteredEntries, period, today)
+    }
+    val defaultStart = remember(period, today, periodStarts) {
+        period.startOf(today).takeIf { it in periodStarts } ?: periodStarts.last()
+    }
+    var selectedEpochDay by rememberSaveable(period) {
+        mutableLongStateOf(defaultStart.toEpochDay())
+    }
+    val selectedStart = remember(selectedEpochDay, periodStarts, defaultStart) {
+        val candidate = LocalDate.ofEpochDay(selectedEpochDay)
+        if (candidate in periodStarts) candidate else defaultStart
+    }
+    val initialPage = remember(periodStarts, selectedStart) {
+        periodStarts.indexOf(selectedStart).coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(initialPage = initialPage) { periodStarts.size }
+
+    LaunchedEffect(period) {
+        val idx = periodStarts.indexOf(defaultStart).coerceAtLeast(0)
+        selectedEpochDay = periodStarts[idx].toEpochDay()
+        pagerState.scrollToPage(idx)
+    }
+    LaunchedEffect(periodStarts) {
+        val target = LocalDate.ofEpochDay(selectedEpochDay)
+        val idx = periodStarts.indexOf(target).takeIf { it >= 0 }
+            ?: periodStarts.indexOf(defaultStart).coerceAtLeast(0)
+        selectedEpochDay = periodStarts[idx].toEpochDay()
+        if (pagerState.currentPage != idx) {
+            pagerState.scrollToPage(idx)
+        }
+    }
+    LaunchedEffect(pagerState, periodStarts) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            periodStarts.getOrNull(page)?.let { start ->
+                selectedEpochDay = start.toEpochDay()
+            }
+        }
+    }
+
+    val chartWindowStarts = remember(period, selectedStart, today) {
+        period.windowStarts(selectedStart, today)
+    }
+    val trend = remember(filteredEntries, period, today, chartWindowStarts) {
+        spendingTrend(filteredEntries, period, today, chartWindowStarts)
     }
     var inspectedEntryId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var showLongTermSheet by rememberSaveable { mutableStateOf(false) }
     val inspectedEntry = remember(entries, inspectedEntryId) {
         inspectedEntryId?.let { id -> entries.firstOrNull { it.id == id } }
-    }
-    val activeLongTermEntries = remember(entries, month) {
-        entries.filter { it.isLongTermExpense && it.monthlyShareFen(month) > 0L }
-            .sortedByDescending { it.monthlyShareFen(month) }
     }
     val haptics = LocalHapticFeedback.current
 
@@ -162,7 +215,6 @@ internal fun LedgerScreen(
                 totals = currentMonthTotals,
                 monthlyBudgetFen = monthlyBudgetFen,
                 onSetBudget = onSetBudget,
-                onOpenLongTermOverview = { showLongTermSheet = true },
             )
         }
         item(key = "ledger-intake") {
@@ -185,7 +237,7 @@ internal fun LedgerScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("账单明细", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
                     Text(
-                        "长按明细可设长期支出或排除收入",
+                        "点击柱状图或左右滑动切换，长按条目可调整分摊/排除收入",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                     )
@@ -206,60 +258,110 @@ internal fun LedgerScreen(
             LedgerPeriodSelector(period, onPeriodChange)
         }
         item(key = "spending-trend") {
-            SpendingTrendChart(period, today, trend, modifier = Modifier.padding(bottom = 6.dp))
+            SpendingTrendChart(
+                period = period,
+                today = today,
+                buckets = trend,
+                selectedStart = selectedStart,
+                onSelectStart = { target ->
+                    selectedEpochDay = target.toEpochDay()
+                    val idx = periodStarts.indexOf(target)
+                    if (idx >= 0) {
+                        scope.launch { pagerState.animateScrollToPage(idx) }
+                    }
+                },
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
         }
-        if (groups.isEmpty()) {
-            item(key = "ledger-empty") {
-                VoxelSurface(
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                    shape = VoxelShapes.Card,
-                    tier = VoxelTier.Row,
+        item(key = "period-pager-header") {
+            val activeIdx = pagerState.currentPage.coerceIn(0, periodStarts.lastIndex)
+            val activeStart = periodStarts[activeIdx]
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    period.detailLabel(activeStart, today),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = if (appliedCategories.isEmpty()) "还没有账单，点击左下角「记一笔」开始记录。" else "所选分类暂无账单",
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 22.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    VoxelPillButton(
+                        onClick = {
+                            if (activeIdx > 0) {
+                                val prev = activeIdx - 1
+                                selectedEpochDay = periodStarts[prev].toEpochDay()
+                                scope.launch { pagerState.animateScrollToPage(prev) }
+                            }
+                        },
+                        enabled = activeIdx > 0,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text("‹", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                    }
+                    VoxelPillButton(
+                        onClick = {
+                            if (activeIdx < periodStarts.lastIndex) {
+                                val next = activeIdx + 1
+                                selectedEpochDay = periodStarts[next].toEpochDay()
+                                scope.launch { pagerState.animateScrollToPage(next) }
+                            }
+                        },
+                        enabled = activeIdx < periodStarts.lastIndex,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text("›", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
+            }
+        }
+        item(key = "period-pager") {
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                pageSpacing = 12.dp,
+                verticalAlignment = Alignment.Top,
+                modifier = Modifier.fillMaxWidth(),
+            ) { page ->
+                val pageStart = periodStarts[page]
+                when (period) {
+                    LedgerPeriod.Day -> DayLedgerPage(
+                        date = pageStart,
+                        entries = entriesByDate[pageStart].orEmpty(),
+                        currentMonth = month,
+                        appliedCategoriesEmpty = appliedCategories.isEmpty(),
+                        onLongPressEntry = { entry ->
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            inspectedEntryId = entry.id
+                        },
+                    )
+                    LedgerPeriod.Week -> WeekLedgerPage(
+                        weekStart = pageStart,
+                        today = today,
+                        entriesByDate = entriesByDate,
+                        currentMonth = month,
+                        onLongPressEntry = { entry ->
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            inspectedEntryId = entry.id
+                        },
+                    )
+                    LedgerPeriod.Month -> MonthLedgerPage(
+                        targetMonth = YearMonth.from(pageStart),
+                        allEntries = filteredEntries,
+                        monthEntries = entriesByMonth[YearMonth.from(pageStart)].orEmpty(),
+                        currentMonth = month,
+                        onLongPressEntry = { entry ->
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            inspectedEntryId = entry.id
+                        },
                     )
                 }
             }
         }
-        for ((start, transactions) in groups) {
-            item(key = "period-$start") {
-                Text(
-                    period.detailLabel(start, today),
-                    modifier = Modifier.padding(start = 4.dp, top = 16.dp, bottom = 8.dp),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            items(transactions, key = { it.id }) { transaction ->
-                LedgerRow(
-                    entry = transaction,
-                    period = period,
-                    currentMonth = month,
-                    onLongPress = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        inspectedEntryId = transaction.id
-                    },
-                )
-                Spacer(Modifier.height(7.dp))
-            }
-        }
-    }
-
-    if (showLongTermSheet) {
-        LongTermOverviewSheet(
-            month = month,
-            activeEntries = activeLongTermEntries,
-            allLongTermEntries = entries.filter { it.isLongTermExpense }.sortedByDescending { it.occurredAt },
-            totalMonthlyShareFen = currentMonthTotals.longTermShareFen,
-            onSelectEntry = { entry ->
-                showLongTermSheet = false
-                inspectedEntryId = entry.id
-            },
-            onDismiss = { showLongTermSheet = false },
-        )
     }
 
     inspectedEntry?.let { entry ->
@@ -351,7 +453,6 @@ private fun LedgerOverview(
     totals: MonthlyTotals,
     monthlyBudgetFen: Long?,
     onSetBudget: () -> Unit,
-    onOpenLongTermOverview: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
@@ -482,71 +583,58 @@ private fun LedgerOverview(
             }
 
             Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                VoxelTotalTile(
-                    label = "本月支出",
-                    total = expenses,
-                    subtitle = if (totals.refundFen > 0L) "已冲减退款 ${formatYuan(totals.refundFen)}" else null,
-                    cubeColor = voxel.warmAccent,
-                    modifier = Modifier.weight(1f),
-                )
-                VoxelTotalTile(
-                    label = "长期分摊",
-                    total = totals.longTermShareFen,
-                    subtitle = if (totals.longTermActiveCount > 0) "${totals.longTermActiveCount} 项生效中 · 管理" else "长按支出设置",
-                    cubeColor = colors.primary,
-                    onClick = onOpenLongTermOverview,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun VoxelTotalTile(
-    label: String,
-    total: Long,
-    cubeColor: Color,
-    modifier: Modifier,
-    subtitle: String? = null,
-    onClick: (() -> Unit)? = null,
-) {
-    val colors = MaterialTheme.colorScheme
-    VoxelSurface(
-        modifier = modifier,
-        shape = VoxelShapes.Control,
-        tier = VoxelTier.Subtle,
-        extrusion = 3.dp,
-        onClick = onClick,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            VoxelIsometricCube(baseColor = cubeColor, size = 26.dp)
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                )
-                Text(
-                    formatYuan(total),
-                    style = MaterialTheme.typography.titleSmall.amount.copy(fontWeight = FontWeight.Bold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (subtitle != null) {
-                    Text(
-                        subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            VoxelSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = VoxelShapes.Control,
+                tier = VoxelTier.Subtle,
+                extrusion = 3.dp,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    VoxelIsometricCube(baseColor = voxel.warmAccent, size = 26.dp)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            "本月支出",
+                            style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        Text(
+                            formatYuan(expenses),
+                            style = type.titleMedium.amount.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (totals.refundFen > 0L || totals.longTermShareFen > 0L) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (totals.refundFen > 0L) {
+                                Text(
+                                    "已冲减退款 ${formatYuan(totals.refundFen)}",
+                                    style = type.labelSmall.amount,
+                                    color = voxel.positiveAccent,
+                                    maxLines = 1,
+                                )
+                            }
+                            if (totals.longTermShareFen > 0L) {
+                                Text(
+                                    "含长期分摊 ${formatYuan(totals.longTermShareFen)}",
+                                    style = type.labelSmall.amount,
+                                    color = colors.primary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1184,95 +1272,345 @@ private fun EntryLongPressSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LongTermOverviewSheet(
-    month: YearMonth,
-    activeEntries: List<LedgerEntry>,
-    allLongTermEntries: List<LedgerEntry>,
-    totalMonthlyShareFen: Long,
-    onSelectEntry: (LedgerEntry) -> Unit,
-    onDismiss: () -> Unit,
+private fun DayLedgerPage(
+    date: LocalDate,
+    entries: List<LedgerEntry>,
+    currentMonth: YearMonth,
+    appliedCategoriesEmpty: Boolean,
+    onLongPressEntry: (LedgerEntry) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        if (entries.isEmpty()) {
+            VoxelSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = VoxelShapes.Row,
+                tier = VoxelTier.Row,
+            ) {
+                Text(
+                    text = if (appliedCategoriesEmpty) "${date.format(monthDayOnly)} 暂无账单" else "${date.format(monthDayOnly)} 所选分类暂无账单",
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 22.dp),
+                    style = type.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        } else {
+            entries.forEach { entry ->
+                LedgerRow(
+                    entry = entry,
+                    period = LedgerPeriod.Day,
+                    currentMonth = currentMonth,
+                    onLongPress = { onLongPressEntry(entry) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeekLedgerPage(
+    weekStart: LocalDate,
+    today: LocalDate,
+    entriesByDate: Map<LocalDate, List<LedgerEntry>>,
+    currentMonth: YearMonth,
+    onLongPressEntry: (LedgerEntry) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val voxel = LocalVoxelPalette.current
+    var expandedDayEpoch by rememberSaveable(weekStart) { mutableStateOf<Long?>(null) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = voxel.cardSurface,
-        contentColor = colors.onSurface,
-        tonalElevation = 0.dp,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 8.dp)
-                    .size(width = 40.dp, height = 5.dp)
-                    .clip(VoxelShapes.Brick)
-                    .background(voxel.outline.copy(alpha = 0.35f)),
-            )
-        },
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 22.dp, end = 22.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("长期支出分摊", style = type.titleLarge.copy(fontWeight = FontWeight.Bold))
-            Text(
-                if (activeEntries.isEmpty()) {
-                    "暂无生效中的长期支出。在「账单明细」中长按任意支出条目，即可将其设为长期支出并选择预计生效时长。"
-                } else {
-                    "${month.format(compactMonth)} 共有 ${activeEntries.size} 项长期支出生效中，本月合计分摊 ${formatYuan(totalMonthlyShareFen)}（点击条目可调整时长或移出）。"
-                },
-                style = type.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
-            for (entry in allLongTermEntries) {
-                val share = entry.monthlyShareFen(month)
-                val remaining = entry.remainingMonthsFrom(month)
-                val daily = entry.dailyAmortizedFen()
+        for (offset in 0L..6L) {
+            val day = weekStart.plusDays(offset)
+            val dayEntries = entriesByDate[day].orEmpty()
+            val dayExpense = dayEntries.filter { it.kind == EntryKind.Expense }.sumOf { it.amountFen }
+            val dayRefund = dayEntries.filter { it.kind == EntryKind.Refund }.sumOf { it.amountFen }
+            val dayIncome = dayEntries.filter { it.kind == EntryKind.Income && !it.excludeFromIncome }.sumOf { it.amountFen }
+            val netSpend = (dayExpense - dayRefund).coerceAtLeast(0L)
+            val isToday = day == today
+            val isExpanded = expandedDayEpoch == day.toEpochDay()
+            val topCategories = dayEntries.map { it.category.label }.distinct().take(3).joinToString("、")
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 VoxelSurface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = VoxelShapes.Row,
-                    tier = VoxelTier.Subtle,
-                    extrusion = 2.dp,
-                    onClick = { onSelectEntry(entry) },
+                    tier = VoxelTier.Row,
+                    onClick = if (dayEntries.isNotEmpty()) {
+                        {
+                            expandedDayEpoch = if (isExpanded) null else day.toEpochDay()
+                        }
+                    } else null,
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        VoxelBadge(
+                            size = 42.dp,
+                            tint = when {
+                                isToday -> colors.primary
+                                dayEntries.isNotEmpty() -> voxel.positiveAccent
+                                else -> colors.onSurfaceVariant
+                            },
+                            contentColor = when {
+                                isToday -> colors.primary
+                                dayEntries.isNotEmpty() -> voxel.positiveAccent
+                                else -> colors.onSurfaceVariant
+                            },
+                        ) {
                             Text(
-                                entry.merchant.ifBlank { entry.category.label },
-                                style = type.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                text = day.format(shortWeekday).replace("星期", "周"),
+                                style = type.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                            )
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    day.format(monthDayOnly),
+                                    style = type.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (dayEntries.isNotEmpty() || isToday) colors.onSurface else colors.onSurfaceVariant,
+                                )
+                                if (isToday) {
+                                    EntryTagPill(
+                                        text = "今天",
+                                        background = colors.primaryContainer,
+                                        contentColor = colors.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (dayEntries.isEmpty()) {
+                                    "暂无账单"
+                                } else {
+                                    "${dayEntries.size} 笔 · $topCategories" + if (isExpanded) " · 点击收起" else " · 点击展开"
+                                },
+                                style = type.bodySmall,
+                                color = colors.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                "${entry.startMonth.format(compactMonth)}～${entry.endMonth.format(compactMonth)} · 共 ${entry.amortizationMonths} 个月" +
-                                    if (remaining > 0) "（含本月余 $remaining 月）" else "（已摊销完毕）",
-                                style = type.labelSmall,
-                                color = colors.onSurfaceVariant,
+                                text = if (netSpend > 0L) "−${formatYuan(netSpend)}" else formatYuan(0L),
+                                style = type.titleMedium.amount.copy(fontWeight = FontWeight.Bold),
+                                color = if (netSpend > 0L) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.65f),
+                                textAlign = TextAlign.End,
                             )
-                            Text(
-                                "原价 ${formatYuan(entry.amountFen)} · 日均 ${formatYuan(daily)}",
-                                style = type.labelSmall.amount,
-                                color = colors.onSurfaceVariant,
+                            if (dayIncome > 0L) {
+                                Text(
+                                    "+${formatYuan(dayIncome)}",
+                                    style = type.labelSmall.amount,
+                                    color = voxel.positiveAccent,
+                                )
+                            } else if (dayRefund > 0L) {
+                                Text(
+                                    "含退款 ${formatYuan(dayRefund)}",
+                                    style = type.labelSmall.amount,
+                                    color = voxel.positiveAccent,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = isExpanded && dayEntries.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        dayEntries.forEach { entry ->
+                            LedgerRow(
+                                entry = entry,
+                                period = LedgerPeriod.Day,
+                                currentMonth = currentMonth,
+                                onLongPress = { onLongPressEntry(entry) },
                             )
                         }
-                        Text(
-                            if (share > 0L) "${formatYuan(share)}/月" else "已结束",
-                            style = type.titleSmall.amount.copy(fontWeight = FontWeight.Bold),
-                            color = if (share > 0L) colors.primary else colors.onSurfaceVariant,
-                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthLedgerPage(
+    targetMonth: YearMonth,
+    allEntries: List<LedgerEntry>,
+    monthEntries: List<LedgerEntry>,
+    currentMonth: YearMonth,
+    onLongPressEntry: (LedgerEntry) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    val voxel = LocalVoxelPalette.current
+    val totals = remember(allEntries, targetMonth) { monthlyTotals(allEntries, targetMonth) }
+    val categoryGroups = remember(monthEntries) {
+        monthEntries.groupBy { it.category }
+            .entries
+            .map { (cat, list) ->
+                val spend = list.filter { it.kind == EntryKind.Expense }.sumOf { it.monthlyShareFen(targetMonth) }
+                val refund = list.filter { it.kind == EntryKind.Refund }.sumOf { it.amountFen }
+                val income = list.filter { it.kind == EntryKind.Income && !it.excludeFromIncome }.sumOf { it.amountFen }
+                Triple(cat, list, Triple((spend - refund).coerceAtLeast(0L), income, refund))
+            }
+            .sortedByDescending { (_, _, amounts) -> maxOf(amounts.first, amounts.second) }
+    }
+    var expandedCategoryName by rememberSaveable(targetMonth.toString()) { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        VoxelSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = VoxelShapes.Row,
+            tier = VoxelTier.Card,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 13.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        "${targetMonth.format(compactMonth)} 月度汇总",
+                        style = type.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    )
+                    Text(
+                        buildString {
+                            append("共 ${monthEntries.size} 笔记录")
+                            if (totals.incomeFen > 0L) append(" · 收入 ${formatYuan(totals.incomeFen)}")
+                            if (totals.refundFen > 0L) append(" · 退款冲减 ${formatYuan(totals.refundFen)}")
+                            if (totals.longTermShareFen > 0L) append(" · 长期分摊 ${formatYuan(totals.longTermShareFen)}")
+                        },
+                        style = type.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    "−${formatYuan(totals.expenseFen)}",
+                    style = type.titleMedium.amount.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.onSurface,
+                    textAlign = TextAlign.End,
+                )
+            }
+        }
+
+        if (categoryGroups.isEmpty()) {
+            VoxelSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = VoxelShapes.Row,
+                tier = VoxelTier.Row,
+            ) {
+                Text(
+                    text = "${targetMonth.format(compactMonth)} 暂无账单",
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 22.dp),
+                    style = type.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        } else {
+            categoryGroups.forEach { (category, list, amounts) ->
+                val (netSpend, income, refund) = amounts
+                val isExpanded = expandedCategoryName == category.name
+                val tint = category.glassTint()
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    VoxelSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = VoxelShapes.Row,
+                        tier = VoxelTier.Row,
+                        onClick = {
+                            expandedCategoryName = if (isExpanded) null else category.name
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            VoxelBadge(size = 42.dp, tint = tint, contentColor = tint) {
+                                Icon(
+                                    imageVector = category.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    category.label,
+                                    style = type.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${list.size} 笔" + if (isExpanded) " · 点击收起明细" else " · 点击展开明细",
+                                    style = type.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (netSpend > 0L) {
+                                    Text(
+                                        "−${formatYuan(netSpend)}",
+                                        style = type.titleMedium.amount.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.onSurface,
+                                    )
+                                }
+                                if (income > 0L) {
+                                    Text(
+                                        "+${formatYuan(income)}",
+                                        style = (if (netSpend > 0L) type.labelSmall else type.titleMedium).amount.copy(fontWeight = FontWeight.Bold),
+                                        color = voxel.positiveAccent,
+                                    )
+                                } else if (netSpend == 0L && refund > 0L) {
+                                    Text(
+                                        "+${formatYuan(refund)}",
+                                        style = type.titleMedium.amount.copy(fontWeight = FontWeight.Bold),
+                                        color = voxel.positiveAccent,
+                                    )
+                                } else if (netSpend == 0L) {
+                                    Text(
+                                        formatYuan(0L),
+                                        style = type.titleMedium.amount.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = isExpanded) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(start = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            list.forEach { entry ->
+                                LedgerRow(
+                                    entry = entry,
+                                    period = LedgerPeriod.Month,
+                                    currentMonth = currentMonth,
+                                    onLongPress = { onLongPressEntry(entry) },
+                                )
+                            }
+                        }
                     }
                 }
             }
