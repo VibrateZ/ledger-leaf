@@ -762,4 +762,50 @@ class HistoricalImportTest {
         )
         assertEquals(null, pendingTransfer)
     }
+
+    @Test
+    fun notificationParserHandlesAlipayTradeReminderWithPromotionalTail() {
+        // Exact real-world Alipay notification with bare "交易提醒" title and promo tail containing two extra amounts
+        val alipayReminder = PaymentNotificationParser.parse(
+            provider = PaymentProvider.Alipay,
+            notificationKey = "ali-rem-1",
+            postTime = 1_765_360_860_000L,
+            titles = listOf("交易提醒"),
+            details = listOf("你有一笔6.88元的支出，领最高2.7元满5元提现。"),
+        )
+        assertEquals(EntryKind.Expense, alipayReminder?.kind)
+        assertEquals(688L, alipayReminder?.amountFen)
+
+        // Promo tail mentioning "现金红包" must NOT reject a genuine payment notification
+        val withPromoHongbao = PaymentNotificationParser.parse(
+            provider = PaymentProvider.Alipay,
+            notificationKey = "ali-rem-2",
+            postTime = 1_765_360_900_000L,
+            titles = listOf("动账提醒"),
+            details = listOf("你有一笔18.50元的消费，领最高8.8元现金红包！"),
+        )
+        assertEquals(EntryKind.Expense, withPromoHongbao?.kind)
+        assertEquals(1_850L, withPromoHongbao?.amountFen)
+
+        // Symmetric income & refund phrasings under bare reminder titles
+        val incomeReminder = PaymentNotificationParser.parse(
+            provider = PaymentProvider.Alipay,
+            notificationKey = "ali-rem-3",
+            postTime = 1_765_360_950_000L,
+            titles = listOf("交易提醒"),
+            details = listOf("你有一笔120.00元的收入，满10元可参与抽奖。"),
+        )
+        assertEquals(EntryKind.Income, incomeReminder?.kind)
+        assertEquals(12_000L, incomeReminder?.amountFen)
+
+        val refundReminder = PaymentNotificationParser.parse(
+            provider = PaymentProvider.Alipay,
+            notificationKey = "ali-rem-4",
+            postTime = 1_765_361_000_000L,
+            titles = listOf("退款提醒"),
+            details = listOf("你有一笔15.00元的退款已退回原支付方式。"),
+        )
+        assertEquals(EntryKind.Refund, refundReminder?.kind)
+        assertEquals(1_500L, refundReminder?.amountFen)
+    }
 }

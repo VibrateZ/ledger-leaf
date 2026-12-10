@@ -29,14 +29,28 @@ internal object PaymentNotificationParser {
         """^(?:微信支付(?:[ ·-]*(?:(?:支付|付款|退款|转账)?凭证|(?:支付|付款|交易|收款|到账|退款|退回|转账)?(?:通知|提醒)|(?:支付|退款|转账)?成功|收款(?:到账|成功)|退款(?:到账|成功)|转账(?:到账|收款)))?|微信收款商业版|微信收款助手|微信转账)(?:\s*:.*)?$""",
     )
     private val alipayHeadline = Regex(
-        """^(?:支付宝(?:[ ·-]*(?:(?:支付|付款|退款|转账)凭证|(?:支付|付款|交易|消费|收款|到账|退款|退回|转账)?(?:通知|提醒)|(?:支付|付款|退款|转账)成功|收款(?:到账|成功)|退款(?:到账|成功)|转账(?:到账|收款)))?|支付宝收钱码|转账通知|转账到账)(?:\s*:.*)?$""",
+        """^(?:支付宝(?:[ ·-]*(?:(?:支付|付款|退款|转账)凭证|(?:支付|付款|交易|消费|收款|到账|退款|退回|转账)?(?:通知|提醒)|(?:支付|付款|退款|转账)成功|收款(?:到账|成功)|退款(?:到账|成功)|转账(?:到账|收款)))?|支付宝收钱码|转账通知|转账到账|(?:交易|动账|支出|消费|扣款|扣费|收款|入账|退款|账单|支付|付款)(?:提醒|通知))(?:\s*:.*)?$""",
     )
     private val unsupported = Regex(
         """(?:待|未)(?:支付|付款|收款|确认收款)|请(?:您|你|及时|尽快)?(?:确认)?(?:支付|付款|收款|领取)|向(?:你|您)发起|(?:支付|付款|收款|退款|转账)(?:失败|超时|取消|关闭|过期|申请已提交|处理中)|红包|验证码|港币|港元|美元|美金|欧元|日元|英镑|澳元|新台币|新加坡元|HKD|USD|EUR|JPY|GBP|AUD|TWD|SGD""",
         RegexOption.IGNORE_CASE,
     )
     private val conditionalRefund = Regex("""(?:如|若)(?:需(?:要)?|想要|要)(?:申请)?退款(?=[\s,，。；;]|请|可|$)""")
-    private val expense = Regex("""(?:支付|付款|消费)成功|成功(?:支付|付款)|已(?:支付|付款)|(?:支付|付款)凭证""")
+    private val promoTail = Regex(
+        """(?:[，,。；;！!\s]+)(?:可|点击|立即|前往|去)?(?:领(?:取)?(?:最高|随机|专属|现金|支付|消费)?|抽(?:取)?|赢(?:取)?|瓜分|送(?:你|您)?|满[0-9.]+元(?:可|立|减|提现|使用|返)|立减|随机减|返现|赚(?:最高)?)[^\r\n]*""",
+    )
+    private val expenseCountedAmount = Regex(
+        """(?:你|您)?(?:有)?一笔[ \t]*(?:人民币[ \t]*)?(?:¥[ \t]*($AMOUNT)(?![0-9.]|,[0-9])|($AMOUNT)[ \t]*元)(?:的)?(?:支出|消费|付款|支付|扣款|扣费)""",
+    )
+    private val incomeCountedAmount = Regex(
+        """(?:你|您)?(?:有)?一笔[ \t]*(?:人民币[ \t]*)?(?:¥[ \t]*($AMOUNT)(?![0-9.]|,[0-9])|($AMOUNT)[ \t]*元)(?:的)?(?:收入|收款|进账|入账|到账|转账)""",
+    )
+    private val refundCountedAmount = Regex(
+        """(?:你|您)?(?:有)?一笔[ \t]*(?:人民币[ \t]*)?(?:¥[ \t]*($AMOUNT)(?![0-9.]|,[0-9])|($AMOUNT)[ \t]*元)(?:的)?(?:退款|退回)""",
+    )
+    private val expense = Regex(
+        """(?:支付|付款|消费)成功|成功(?:支付|付款)|已(?:支付|付款|消费|支出|扣款|扣费)|(?:支付|付款)凭证|(?:支出|消费|扣款|扣费)[ \t]*[:：]?[ \t]*(?:人民币[ \t]*)?(?:¥[ \t]*$AMOUNT|$AMOUNT[ \t]*元)""",
+    )
     private val income = Regex(
         """收款成功|成功收款|收款到账|已收款|到账成功|到账人民币|收到付款|收到(?:一笔)?转账|转账(?:收款)?(?:成功|到账)|已收(?:到)?转账|转账已(?:收款|到账|存入)|向(?:你|您)转账""",
     )
@@ -65,7 +79,7 @@ internal object PaymentNotificationParser {
     private val refundActual = settlementAmount(REFUND_ACTUAL)
     private val expenseSettlement = settlementAmount(EXPENSE_SETTLEMENT)
     private val incomeSettlement = settlementAmount(INCOME_SETTLEMENT)
-    private val expenseResultAmount = resultAmount("支付成功|付款成功|消费成功|已支付|已付款")
+    private val expenseResultAmount = resultAmount("支付成功|付款成功|消费成功|已支付|已付款|已支出|已消费|已扣款|已扣费|支出|消费|扣款|扣费")
     private val incomeResultAmount = resultAmount("收款成功|收款到账|已到账|到账成功|到账|收款|转账到账|转账成功|转账收款|收到转账|向(?:你|您)转账|转账")
     private val refundResultAmount = resultAmount("退款成功|退款到账|已退款|全额退款|部分退款|收到退款|退回")
     private val conciseReceipt = Regex(
@@ -115,7 +129,7 @@ internal object PaymentNotificationParser {
         }
 
         val text = (normalizedTitles + normalizedDetails).distinct().joinToString("\n")
-        val scrubbedText = conditionalRefund.replace(text, "")
+        val scrubbedText = promoTail.replace(conditionalRefund.replace(text, ""), "")
         if (unsupported.containsMatchIn(scrubbedText)) return null
         val namedMerchants = namedPayment.findAll(scrubbedText).mapNotNull { match ->
             match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.let(::cleanExtractedMerchant)
@@ -126,14 +140,21 @@ internal object PaymentNotificationParser {
         val namedRefundMerchants = namedRefund.findAll(scrubbedText).mapNotNull { match ->
             match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.let(::cleanExtractedMerchant)
         }.toList()
-        val isRefund = refund.containsMatchIn(scrubbedText) || namedRefundMerchants.isNotEmpty()
+        val isRefund = refund.containsMatchIn(scrubbedText) ||
+            refundCountedAmount.containsMatchIn(scrubbedText) ||
+            namedRefundMerchants.isNotEmpty()
         val isIncome = !isRefund && (
             income.containsMatchIn(scrubbedText) ||
+                incomeCountedAmount.containsMatchIn(scrubbedText) ||
                 namedPayers.isNotEmpty() ||
                 isWeChatChatTransfer ||
                 (normalizedTitles + normalizedDetails).any(conciseReceipt::containsMatchIn)
             )
-        val isExpense = !isRefund && !isIncome && (expense.containsMatchIn(scrubbedText) || namedMerchants.isNotEmpty())
+        val isExpense = !isRefund && !isIncome && (
+            expense.containsMatchIn(scrubbedText) ||
+                expenseCountedAmount.containsMatchIn(scrubbedText) ||
+                namedMerchants.isNotEmpty()
+            )
         val kind = when {
             isRefund -> EntryKind.Refund
             isExpense -> EntryKind.Expense
@@ -143,17 +164,20 @@ internal object PaymentNotificationParser {
 
         val amountFen = when (kind) {
             EntryKind.Refund -> refundActual.findAmounts(scrubbedText)
+                .ifEmpty { refundCountedAmount.findAmounts(scrubbedText) }
                 .ifEmpty { refundResultAmount.findAmounts(scrubbedText) }
                 .ifEmpty { incomeSettlement.findAmounts(scrubbedText) }
                 .ifEmpty { amounts.findAmounts(scrubbedText) }
                 .singleOrNull()
             EntryKind.Expense -> expenseActual.findAmounts(scrubbedText)
                 .ifEmpty { expenseSettlement.findAmounts(scrubbedText) }
+                .ifEmpty { expenseCountedAmount.findAmounts(scrubbedText) }
                 .ifEmpty { expenseResultAmount.findAmounts(scrubbedText) }
                 .ifEmpty { amounts.findAmounts(scrubbedText) }
                 .singleOrNull()
             EntryKind.Income -> incomeActual.findAmounts(scrubbedText)
                 .ifEmpty { incomeSettlement.findAmounts(scrubbedText) }
+                .ifEmpty { incomeCountedAmount.findAmounts(scrubbedText) }
                 .ifEmpty { incomeResultAmount.findAmounts(scrubbedText) }
                 .ifEmpty { amounts.findAmounts(scrubbedText) }
                 .singleOrNull()
@@ -242,6 +266,8 @@ internal object PaymentNotificationParser {
         val lastReceipt = parse(provider, notificationKey, postTime, titles, listOf(last), coalesceUpdates = true)
         if (rows.size == 1) return lastReceipt
         if (expense.containsMatchIn(last) || income.containsMatchIn(last) || refund.containsMatchIn(last) ||
+            expenseCountedAmount.containsMatchIn(last) || incomeCountedAmount.containsMatchIn(last) ||
+            refundCountedAmount.containsMatchIn(last) ||
             namedPayment.containsMatchIn(last) || namedRefund.containsMatchIn(last) || conciseReceipt.containsMatchIn(last)
         ) {
             if (lastReceipt != null) return lastReceipt
