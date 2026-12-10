@@ -19,6 +19,7 @@ internal fun PaymentIntakePayload.toDraft() = EntryDraft(
     merchant = merchant.orEmpty(),
     amountFen = amountFen,
     category = category,
+    subCategory = subCategory,
     occurredAt = LocalDateTime.ofInstant(Instant.ofEpochMilli(occurredAtMs), ZoneId.systemDefault()),
     note = note,
     kind = kind,

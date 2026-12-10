@@ -82,6 +82,7 @@ class LedgerStore private constructor(context: Context) {
             val confirmedDraft = original.copy(
                 merchant = draft.merchant.trim(),
                 category = draft.category,
+                subCategory = draft.subCategory.trim().takeIf { it in draft.category.subCategories }.orEmpty(),
                 note = draft.note.trim(),
                 amortizationMonths = if (original.kind == EntryKind.Expense) draft.amortizationMonths else 0,
                 excludeFromIncome = original.kind == EntryKind.Income && draft.excludeFromIncome,
@@ -126,6 +127,7 @@ class LedgerStore private constructor(context: Context) {
                         backfill.newMerchant?.let { put("merchant", it) }
                         backfill.newTradeRef?.let { put("trade_ref", it) }
                         backfill.newCategory?.let { put("category", it.name) }
+                        backfill.newSubCategory?.let { put("sub_category", it) }
                         backfill.newNote?.let { put("note", it) }
                         backfill.newProvider?.let { put("provider", it) }
                     }
@@ -173,11 +175,13 @@ class LedgerStore private constructor(context: Context) {
             entry.amortizationMonths.coerceIn(2, 120)
         } else 0
         val normalizedExclude = entry.kind == EntryKind.Income && entry.excludeFromIncome
+        val normalizedSub = entry.subCategory.trim().takeIf { it in entry.category.subCategories }.orEmpty()
         return write(refreshIf = { it }) { db ->
             val values = ContentValues().apply {
                 put("merchant", entry.merchant.trim())
                 put("amount_fen", entry.amountFen)
                 put("category", entry.category.name)
+                put("sub_category", normalizedSub)
                 put("occurred_at", entry.occurredAt.toString())
                 put("note", entry.note.trim())
                 put("kind", entry.kind.name)
@@ -225,7 +229,7 @@ class LedgerStore private constructor(context: Context) {
     }
 }
 
-private class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, "ledgerleaf.db", null, 5) {
+private class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, "ledgerleaf.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE receipt_keys (receipt_key TEXT PRIMARY KEY NOT NULL)")
         db.execSQL("CREATE TABLE pending_receipts (receipt_key TEXT PRIMARY KEY NOT NULL, $ENTRY_COLUMNS)")
@@ -236,7 +240,7 @@ private class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, "ledg
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..4 && newVersion == 5) {
+        check(oldVersion in 1..5 && newVersion == 6) {
             "Missing ledger database migration from $oldVersion to $newVersion"
         }
         if (oldVersion == 1) createNotificationRevisions(db)
@@ -251,6 +255,10 @@ private class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, "ledg
             db.execSQL("ALTER TABLE pending_receipts ADD COLUMN amortization_months INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE ledger_entries ADD COLUMN exclude_from_income INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE ledger_entries ADD COLUMN amortization_months INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion <= 5) {
+            db.execSQL("ALTER TABLE pending_receipts ADD COLUMN sub_category TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE ledger_entries ADD COLUMN sub_category TEXT NOT NULL DEFAULT ''")
         }
     }
 
@@ -289,7 +297,8 @@ private class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, "ledg
             provider TEXT NOT NULL,
             trade_ref TEXT NOT NULL DEFAULT '',
             exclude_from_income INTEGER NOT NULL DEFAULT 0,
-            amortization_months INTEGER NOT NULL DEFAULT 0
+            amortization_months INTEGER NOT NULL DEFAULT 0,
+            sub_category TEXT NOT NULL DEFAULT ''
         """
     }
 }
@@ -324,6 +333,7 @@ private fun EntryDraft.values() = ContentValues().apply {
     put("trade_ref", tradeRef.trim())
     put("exclude_from_income", if (excludeFromIncome) 1 else 0)
     put("amortization_months", amortizationMonths)
+    put("sub_category", subCategory.trim().takeIf { it in category.subCategories }.orEmpty())
 }
 
 private fun Cursor.readDraft() = EntryDraft(
@@ -338,6 +348,7 @@ private fun Cursor.readDraft() = EntryDraft(
     tradeRef = string("trade_ref"),
     excludeFromIncome = getInt(getColumnIndexOrThrow("exclude_from_income")) != 0,
     amortizationMonths = getInt(getColumnIndexOrThrow("amortization_months")),
+    subCategory = string("sub_category"),
 )
 
 private fun SQLiteDatabase.readEntries(): List<LedgerEntry> = query(

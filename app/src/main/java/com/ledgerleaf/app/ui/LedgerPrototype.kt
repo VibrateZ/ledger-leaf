@@ -345,6 +345,7 @@ internal fun LedgerPrototype(
                                             merchant = bf.newMerchant ?: entry.merchant,
                                             tradeRef = bf.newTradeRef ?: entry.tradeRef,
                                             category = bf.newCategory ?: entry.category,
+                                            subCategory = bf.newSubCategory ?: entry.subCategory,
                                             note = bf.newNote ?: entry.note,
                                             provider = bf.newProvider ?: entry.provider,
                                         )

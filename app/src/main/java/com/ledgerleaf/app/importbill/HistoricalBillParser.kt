@@ -228,6 +228,14 @@ internal object HistoricalBillParser {
                 item = cleanPlaceholder(itemRaw),
                 tradeType = cleanPlaceholder(tradeTypeRaw),
             )
+            val subCategory = CategoryInference.inferSubCategory(
+                category = category,
+                occurredAt = occurredAt,
+                categoryText = cleanPlaceholder(categoryRaw),
+                merchant = merchant,
+                item = cleanPlaceholder(itemRaw),
+                tradeType = cleanPlaceholder(tradeTypeRaw),
+            )
 
             drafts += EntryDraft(
                 merchant = merchant,
@@ -239,6 +247,7 @@ internal object HistoricalBillParser {
                 source = EntrySource.Import,
                 provider = provider,
                 tradeRef = cleanTradeRef(tradeRefRaw),
+                subCategory = subCategory,
             )
         }
 

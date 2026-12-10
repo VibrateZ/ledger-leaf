@@ -4,6 +4,7 @@ import com.ledgerleaf.app.capture.PaymentNotificationParser
 import com.ledgerleaf.app.capture.PaymentProvider
 import com.ledgerleaf.app.data.PendingReceipt
 import com.ledgerleaf.app.model.Category
+import com.ledgerleaf.app.model.CategoryInference
 import com.ledgerleaf.app.model.EntryDraft
 import com.ledgerleaf.app.model.EntryKind
 import com.ledgerleaf.app.model.EntrySource
@@ -573,5 +574,90 @@ class HistoricalImportTest {
         assertEquals("微信支付", bf.newProvider)
         assertEquals(null, bf.newCategory) // Preserves user's manually chosen Category.Food
         assertEquals("别称：楼下奶茶", bf.newNote)
+    }
+
+    @Test
+    fun infersSubCategoriesByKeywordAndTimeOfDayAndBackfills() {
+        // Keyword priority beats time-of-day
+        assertEquals(
+            "饮品咖啡",
+            CategoryInference.inferSubCategory(
+                category = Category.Food,
+                occurredAt = LocalDateTime.of(2026, 12, 9, 8, 30),
+                merchant = "瑞幸咖啡",
+            ),
+        )
+        assertEquals(
+            "甜点零食",
+            CategoryInference.inferSubCategory(
+                category = Category.Food,
+                occurredAt = LocalDateTime.of(2026, 12, 9, 19, 15),
+                merchant = "好利来蛋糕店",
+            ),
+        )
+        // Time-of-day fallback for generic restaurants
+        assertEquals(
+            "早餐",
+            CategoryInference.inferSubCategory(
+                category = Category.Food,
+                occurredAt = LocalDateTime.of(2026, 12, 9, 8, 10),
+                merchant = "沙县小吃",
+            ),
+        )
+        assertEquals(
+            "午餐",
+            CategoryInference.inferSubCategory(
+                category = Category.Food,
+                occurredAt = LocalDateTime.of(2026, 12, 9, 12, 20),
+                merchant = "沙县小吃",
+            ),
+        )
+        assertEquals(
+            "晚餐",
+            CategoryInference.inferSubCategory(
+                category = Category.Food,
+                occurredAt = LocalDateTime.of(2026, 12, 9, 18, 45),
+                merchant = "沙县小吃",
+            ),
+        )
+        assertEquals(
+            "宵夜聚餐",
+            CategoryInference.inferSubCategory(
+                category = Category.Food,
+                occurredAt = LocalDateTime.of(2026, 12, 9, 22, 30),
+                merchant = "沙县小吃",
+            ),
+        )
+        // Transport & Salary keywords
+        assertEquals("公共交通", CategoryInference.inferSubCategory(Category.Transport, merchant = "城市地铁"))
+        assertEquals("打车", CategoryInference.inferSubCategory(Category.Transport, merchant = "滴滴出行"))
+        assertEquals("报销", CategoryInference.inferSubCategory(Category.Salary, merchant = "公司财务", item = "差旅报销"))
+
+        // Historical bill import auto-populates subCategory
+        val csv = """
+            交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+            2026-12-09 18:32:00,商户消费,沙县小吃,拌面,支出,¥16.00,零钱,支付成功,WXSUB001,M1,"/"
+            2026-12-09 11:28:00,商户消费,蜜雪冰城,柠檬水,支出,¥5.40,零钱,支付成功,WXSUB002,M2,"/"
+        """.trimIndent()
+        val parsed = HistoricalBillParser.parseBytes("微信支付账单.csv", csv.toByteArray(Charsets.UTF_8))
+        assertEquals("晚餐", parsed.drafts[0].subCategory)
+        assertEquals("饮品咖啡", parsed.drafts[1].subCategory)
+
+        // Backfills missing subCategory onto existing entry of the same category
+        val existingWithoutSub = listOf(
+            LedgerEntry(
+                id = 88L,
+                merchant = "沙县小吃",
+                amountFen = 1_600L,
+                category = Category.Food,
+                occurredAt = LocalDateTime.of(2026, 12, 9, 18, 32, 10),
+                kind = EntryKind.Expense,
+                source = EntrySource.Notification,
+                provider = "微信支付",
+                subCategory = "",
+            ),
+        )
+        val plan = BillDeduplicator.plan(listOf(parsed.drafts[0]), existingWithoutSub)
+        assertEquals("晚餐", plan.backfills.single().newSubCategory)
     }
 }

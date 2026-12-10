@@ -29,17 +29,18 @@ internal data class EntryBackfill(
     val newMerchant: String? = null,
     val newTradeRef: String? = null,
     val newCategory: Category? = null,
+    val newSubCategory: String? = null,
     val newNote: String? = null,
     val newProvider: String? = null,
 ) {
     val hasChanges: Boolean
         get() = newMerchant != null || newTradeRef != null || newCategory != null ||
-            newNote != null || newProvider != null
+            newSubCategory != null || newNote != null || newProvider != null
 
     val summaryLabel: String
         get() = buildList {
             if (newMerchant != null) add("商户名")
-            if (newCategory != null) add("分类")
+            if (newCategory != null || newSubCategory != null) add("分类")
             if (newTradeRef != null) add("交易单号")
             if (newNote != null) add("备注")
         }.joinToString("、").ifEmpty { "来源信息" }
@@ -79,6 +80,7 @@ internal object BillDeduplicator {
         val normalizedMerchant: String,
         val amountFen: Long,
         val category: Category,
+        val subCategory: String,
         val note: String,
         val occurredAt: LocalDateTime,
         val kind: EntryKind,
@@ -104,6 +106,7 @@ internal object BillDeduplicator {
                         normalizedMerchant = normalizeMerchant(entry.merchant),
                         amountFen = entry.amountFen,
                         category = entry.category,
+                        subCategory = entry.subCategory,
                         note = entry.note,
                         occurredAt = entry.occurredAt,
                         kind = entry.kind,
@@ -125,6 +128,7 @@ internal object BillDeduplicator {
                         normalizedMerchant = normalizeMerchant(d.merchant),
                         amountFen = d.amountFen,
                         category = d.category,
+                        subCategory = d.subCategory,
                         note = d.note,
                         occurredAt = d.occurredAt,
                         kind = d.kind,
@@ -257,6 +261,12 @@ internal object BillDeduplicator {
             .takeIf { it.isNotEmpty() && existing.tradeRef.isBlank() }
         val newCategory = incoming.category
             .takeIf { existing.category == Category.Other && it != Category.Other }
+        val effectiveCategory = newCategory ?: existing.category
+        val newSubCategory = incoming.subCategory.trim()
+            .takeIf {
+                it.isNotEmpty() && existing.subCategory.isBlank() &&
+                    incoming.category == effectiveCategory
+            }
         val newNote = when {
             isManual && newMerchant != null && existingMerchant.isNotEmpty() -> {
                 val aliasTag = "别称：$existingMerchant"
@@ -280,6 +290,7 @@ internal object BillDeduplicator {
             newMerchant = newMerchant,
             newTradeRef = newTradeRef,
             newCategory = newCategory,
+            newSubCategory = newSubCategory,
             newNote = newNote,
             newProvider = newProvider,
         )

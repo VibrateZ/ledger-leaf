@@ -6,6 +6,9 @@ import com.ledgerleaf.app.model.CategoryInference
 import com.ledgerleaf.app.model.EntryKind
 import java.security.MessageDigest
 import java.text.Normalizer
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 internal enum class PaymentProvider(val packageName: String, val label: String) {
     WeChat("com.tencent.mm", "微信支付"),
@@ -181,6 +184,13 @@ internal object PaymentNotificationParser {
             merchant = merchant,
             item = itemFallback.firstOrNull().orEmpty(),
         )
+        val occurredAt = LocalDateTime.ofInstant(Instant.ofEpochMilli(postTime), ZoneId.systemDefault())
+        val subCategory = CategoryInference.inferSubCategory(
+            category = category,
+            occurredAt = occurredAt,
+            merchant = merchant,
+            item = itemFallback.firstOrNull().orEmpty(),
+        )
         val identity = if (reference == null) {
             "${provider.packageName}\u0000notification\u0000$notificationKey\u0000$eventTime"
         } else {
@@ -200,6 +210,7 @@ internal object PaymentNotificationParser {
             eventId = fingerprint(identity),
             merchant = merchant.takeIf(String::isNotEmpty),
             category = category,
+            subCategory = subCategory,
             revisionKey = revisionKey,
             tradeRef = reference.orEmpty(),
         )

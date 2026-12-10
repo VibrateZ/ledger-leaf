@@ -629,7 +629,7 @@ private fun ImportDraftRow(draft: EntryDraft) {
                 Text(
                     buildString {
                         if (draft.kind == EntryKind.Refund) append("退款 · ")
-                        append("${draft.category.label} · ${draft.merchant}")
+                        append("${draft.displayCategoryLabel} · ${draft.merchant}")
                     },
                     style = type.titleSmall.copy(fontWeight = FontWeight.Bold),
                     maxLines = 1,

@@ -3,6 +3,7 @@ package com.ledgerleaf.app.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -798,7 +799,7 @@ private fun LedgerRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        entry.category.label,
+                        entry.displayCategoryLabel,
                         style = type.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = if (isExcludedIncome) colors.onSurfaceVariant else colors.onSurface,
                         maxLines = 1,
@@ -1301,6 +1302,37 @@ internal fun ReviewScreen(entries: List<LedgerEntry>, modifier: Modifier = Modif
             .entries
             .sortedByDescending { it.value }
     }
+    val subByCategory = remember(entries, month) {
+        val grouped = mutableMapOf<Category, MutableMap<String, Long>>()
+        for (entry in entries) {
+            when (entry.kind) {
+                EntryKind.Expense -> {
+                    val share = entry.monthlyShareFen(month)
+                    if (share > 0L) {
+                        val subKey = entry.subCategory.ifBlank { "未细分" }
+                        val inner = grouped.getOrPut(entry.category) { mutableMapOf() }
+                        inner[subKey] = (inner[subKey] ?: 0L) + share
+                    }
+                }
+                EntryKind.Refund -> {
+                    if (YearMonth.from(entry.occurredAt) == month) {
+                        val subKey = entry.subCategory.ifBlank { "未细分" }
+                        val inner = grouped.getOrPut(entry.category) { mutableMapOf() }
+                        inner[subKey] = (inner[subKey] ?: 0L) - entry.amountFen
+                    }
+                }
+                EntryKind.Income -> Unit
+            }
+        }
+        grouped.mapValues { (_, inner) ->
+            inner.mapValues { (_, v) -> v.coerceAtLeast(0L) }
+                .filterValues { it > 0L }
+                .entries
+                .sortedByDescending { it.value }
+                .map { it.key to it.value }
+        }.filterValues { list -> list.any { it.first != "未细分" } }
+    }
+    var expandedReviewCategory by rememberSaveable(month.toString()) { mutableStateOf<String?>(null) }
     val type = MaterialTheme.typography
     val colors = MaterialTheme.colorScheme
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -1402,7 +1434,19 @@ internal fun ReviewScreen(entries: List<LedgerEntry>, modifier: Modifier = Modif
                     } else {
                         val categoryTotal = byCategory.sumOf { it.value }.coerceAtLeast(1L)
                         byCategory.forEach { (category, amount) ->
-                            CategoryShare(category, amount, categoryTotal)
+                            val subItems = subByCategory[category].orEmpty()
+                            CategoryShare(
+                                category = category,
+                                amount = amount,
+                                total = categoryTotal,
+                                subItems = subItems,
+                                expanded = expandedReviewCategory == category.name,
+                                onToggleExpand = if (subItems.isNotEmpty()) {
+                                    {
+                                        expandedReviewCategory = if (expandedReviewCategory == category.name) null else category.name
+                                    }
+                                } else null,
+                            )
                         }
                     }
                 }
@@ -1412,7 +1456,14 @@ internal fun ReviewScreen(entries: List<LedgerEntry>, modifier: Modifier = Modif
 }
 
 @Composable
-private fun CategoryShare(category: Category, amount: Long, total: Long) {
+private fun CategoryShare(
+    category: Category,
+    amount: Long,
+    total: Long,
+    subItems: List<Pair<String, Long>> = emptyList(),
+    expanded: Boolean = false,
+    onToggleExpand: (() -> Unit)? = null,
+) {
     val share = (amount.toDouble() / total).toFloat().coerceIn(0f, 1f)
     val percentage = (share * 100).roundToInt()
     val colors = MaterialTheme.colorScheme
@@ -1422,7 +1473,12 @@ private fun CategoryShare(category: Category, amount: Long, total: Long) {
     val litCubes = (share * 10f).roundToInt().coerceIn(1, 10)
     val cubeShape = VoxelShapes.Brick
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onToggleExpand != null) Modifier.clickable(onClick = onToggleExpand) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1435,7 +1491,16 @@ private fun CategoryShare(category: Category, amount: Long, total: Long) {
             ) {
                 Icon(category.icon, contentDescription = null, modifier = Modifier.size(18.dp))
             }
-            Text(category.label, modifier = Modifier.weight(1f), style = type.titleMedium.copy(fontWeight = FontWeight.Bold))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(category.label, style = type.titleMedium.copy(fontWeight = FontWeight.Bold))
+                if (subItems.isNotEmpty()) {
+                    Text(
+                        text = if (expanded) "收起子分类" else "点击查看 ${subItems.size} 项细分",
+                        style = type.labelSmall,
+                        color = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                    )
+                }
+            }
             Text(
                 "$percentage% · ${formatYuan(amount)}",
                 style = type.bodyMedium.amount,
@@ -1465,6 +1530,40 @@ private fun CategoryShare(category: Category, amount: Long, total: Long) {
                             )
                         },
                 )
+            }
+        }
+        AnimatedVisibility(visible = expanded && subItems.isNotEmpty()) {
+            val subTotal = subItems.sumOf { it.second }.coerceAtLeast(1L)
+            VoxelSurface(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                shape = VoxelShapes.Control,
+                tier = VoxelTier.Subtle,
+                extrusion = 2.dp,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    subItems.forEach { (subLabel, subAmount) ->
+                        val subPct = ((subAmount.toDouble() / subTotal) * 100).roundToInt()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                subLabel,
+                                style = type.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                color = colors.onSurface,
+                            )
+                            Text(
+                                "$subPct% · ${formatYuan(subAmount)}",
+                                style = type.bodySmall.amount,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

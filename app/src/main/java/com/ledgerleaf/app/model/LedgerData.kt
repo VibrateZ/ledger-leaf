@@ -8,16 +8,19 @@ import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 
-enum class Category(val label: String) {
-    Food("餐饮"),
-    Shopping("购物"),
-    Transport("交通"),
-    Home("居家"),
-    Leisure("休闲"),
-    Health("医疗"),
-    Study("学习"),
-    Bills("缴费"),
-    Salary("工资"),
+enum class Category(
+    val label: String,
+    val subCategories: List<String> = emptyList(),
+) {
+    Food("餐饮", listOf("早餐", "午餐", "晚餐", "饮品咖啡", "甜点零食", "宵夜聚餐")),
+    Shopping("购物", listOf("日用百货", "生鲜水果", "服饰鞋包", "数码电器")),
+    Transport("交通", listOf("公共交通", "打车", "油费停车", "长途出行")),
+    Home("居家", listOf("房租物业", "快递寄件", "家居日用", "维修保洁")),
+    Leisure("休闲", listOf("影音会员", "游戏娱乐", "运动健身", "旅行住宿")),
+    Health("医疗", listOf("买药", "门诊就医", "体检保健")),
+    Study("学习", listOf("图书资料", "课程培训", "文具工具")),
+    Bills("缴费", listOf("话费流量", "水电燃气", "宽带保险")),
+    Salary("工资", listOf("月薪", "奖金补贴", "报销", "副业收入")),
     Other("其他"),
 }
 
@@ -47,7 +50,11 @@ data class LedgerEntry(
     val tradeRef: String = "",
     val excludeFromIncome: Boolean = false,
     val amortizationMonths: Int = 0,
+    val subCategory: String = "",
 ) {
+    val displayCategoryLabel: String
+        get() = if (subCategory.isNotBlank()) "${category.label} · $subCategory" else category.label
+
     val isLongTermExpense: Boolean
         get() = kind == EntryKind.Expense && amortizationMonths > 1
 
@@ -112,8 +119,12 @@ data class EntryDraft(
     val tradeRef: String = "",
     val excludeFromIncome: Boolean = false,
     val amortizationMonths: Int = 0,
+    val subCategory: String = "",
     val pairedWithSkippedFullRefund: Boolean = false,
 ) {
+    val displayCategoryLabel: String
+        get() = if (subCategory.isNotBlank()) "${category.label} · $subCategory" else category.label
+
     fun toEntry(id: Long) = LedgerEntry(
         id = id,
         merchant = merchant,
@@ -127,6 +138,7 @@ data class EntryDraft(
         tradeRef = tradeRef,
         excludeFromIncome = excludeFromIncome,
         amortizationMonths = amortizationMonths,
+        subCategory = subCategory,
     )
 }
 
@@ -208,16 +220,16 @@ fun formatYuan(fen: Long): String {
 internal object DemoLedgerData {
     fun entries(now: LocalDateTime): List<LedgerEntry> = listOf(
         LedgerEntry(1, "楼下咖啡", 2800, Category.Food, now.withHour(9).withMinute(42),
-            source = EntrySource.Notification, provider = "微信支付"),
+            source = EntrySource.Notification, provider = "微信支付", subCategory = "饮品咖啡"),
         LedgerEntry(2, "城市地铁", 680, Category.Transport, now.withHour(8).withMinute(24),
-            source = EntrySource.Notification, provider = "支付宝"),
-        LedgerEntry(3, "百果小店", 4620, Category.Food, now.minusDays(1).withHour(18).withMinute(29)),
-        LedgerEntry(4, "城市书房", 12800, Category.Study, now.minusDays(1).withHour(15).withMinute(16)),
-        LedgerEntry(5, "周末车票", 28900, Category.Transport, now.minusDays(3).withHour(7).withMinute(10)),
-        LedgerEntry(6, "日用杂货", 13750, Category.Shopping, now.minusDays(4).withHour(16).withMinute(19)),
+            source = EntrySource.Notification, provider = "支付宝", subCategory = "公共交通"),
+        LedgerEntry(3, "百果小店", 4620, Category.Food, now.minusDays(1).withHour(18).withMinute(29), subCategory = "晚餐"),
+        LedgerEntry(4, "城市书房", 12800, Category.Study, now.minusDays(1).withHour(15).withMinute(16), subCategory = "图书资料"),
+        LedgerEntry(5, "周末车票", 28900, Category.Transport, now.minusDays(3).withHour(7).withMinute(10), subCategory = "长途出行"),
+        LedgerEntry(6, "日用杂货", 13750, Category.Shopping, now.minusDays(4).withHour(16).withMinute(19), subCategory = "日用百货"),
         LedgerEntry(7, "月度工资", 920000, Category.Salary, now.minusDays(5).withHour(10).withMinute(0),
-            kind = EntryKind.Income),
-        LedgerEntry(8, "生活缴费", 11800, Category.Bills, now.minusDays(7).withHour(13).withMinute(20)),
+            kind = EntryKind.Income, subCategory = "月薪"),
+        LedgerEntry(8, "生活缴费", 11800, Category.Bills, now.minusDays(7).withHour(13).withMinute(20), subCategory = "水电燃气"),
     )
 
     fun notification(now: LocalDateTime) = EntryDraft(

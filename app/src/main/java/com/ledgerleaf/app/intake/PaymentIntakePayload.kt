@@ -21,6 +21,7 @@ internal data class PaymentIntakePayload(
     val eventId: String,
     val merchant: String? = null,
     val category: Category = Category.Other,
+    val subCategory: String = "",
     val note: String = "",
     val revisionKey: String? = null,
     val tradeRef: String = "",
@@ -53,6 +54,7 @@ internal data class PaymentIntakePayload(
         put("eventId", eventId)
         put("merchant", merchant ?: JSONObject.NULL)
         if (category != Category.Other) put("category", category.name)
+        if (subCategory.isNotEmpty()) put("subCategory", subCategory)
         if (note.isNotEmpty()) put("note", note)
         revisionKey?.let { put("revisionKey", it) }
         if (tradeRef.isNotEmpty()) put("tradeRef", tradeRef)
@@ -102,6 +104,7 @@ internal data class PaymentIntakePayload(
                 eventId = payload.string("eventId"),
                 merchant = payload.optionalString("merchant"),
                 category = category,
+                subCategory = payload.optionalString("subCategory").orEmpty(),
                 note = payload.optionalString("note").orEmpty(),
                 revisionKey = payload.optionalString("revisionKey"),
                 tradeRef = payload.optionalString("tradeRef").orEmpty(),

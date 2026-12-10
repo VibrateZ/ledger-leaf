@@ -66,6 +66,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.ledgerleaf.app.model.Category
+import com.ledgerleaf.app.model.CategoryInference
 import com.ledgerleaf.app.model.EntryDraft
 import com.ledgerleaf.app.model.EntryKind
 import com.ledgerleaf.app.model.LedgerEntry
@@ -101,6 +102,7 @@ internal fun ManualEntryScreen(
     var merchant by rememberSaveable { mutableStateOf("") }
     var note by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf(Category.Other) }
+    var subCategory by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf(EntryKind.Expense) }
     var dateDay by rememberSaveable { mutableLongStateOf(LocalDate.now().toEpochDay()) }
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
@@ -176,7 +178,23 @@ internal fun ManualEntryScreen(
                             shape = entryFieldShape,
                             colors = entryTextFieldColors(),
                         )
-                        EntryCategoryField(category = category, onCategoryChange = { category = it })
+                        EntryCategoryField(
+                            category = category,
+                            onCategoryChange = { next ->
+                                category = next
+                                subCategory = CategoryInference.inferSubCategory(
+                                    category = next,
+                                    occurredAt = date.atTime(LocalTime.now()),
+                                    merchant = merchant,
+                                )
+                            },
+                        )
+                        SubCategoryPillRow(
+                            category = category,
+                            selectedSubCategory = subCategory,
+                            onSelectSubCategory = { subCategory = it },
+                            editable = !saving,
+                        )
                         EntryDateField(date = date, onClick = { showDatePicker = true })
                         if (kind == EntryKind.Expense) {
                             LongTermExpenseField(
@@ -263,6 +281,7 @@ internal fun ManualEntryScreen(
                                 merchant = merchant.trim(),
                                 amountFen = fen,
                                 category = category,
+                                subCategory = subCategory.takeIf { it in category.subCategories }.orEmpty(),
                                 occurredAt = date.atTime(LocalTime.now()),
                                 note = note.trim(),
                                 kind = kind,
@@ -310,6 +329,7 @@ internal fun EditEntryScreen(
     var merchant by rememberSaveable(entry.id) { mutableStateOf(entry.merchant) }
     var note by rememberSaveable(entry.id) { mutableStateOf(entry.note) }
     var category by rememberSaveable(entry.id) { mutableStateOf(entry.category) }
+    var subCategory by rememberSaveable(entry.id) { mutableStateOf(entry.subCategory) }
     var kind by rememberSaveable(entry.id) { mutableStateOf(entry.kind) }
     var dateDay by rememberSaveable(entry.id) { mutableLongStateOf(entry.occurredAt.toLocalDate().toEpochDay()) }
     var showDatePicker by rememberSaveable(entry.id) { mutableStateOf(false) }
@@ -391,7 +411,28 @@ internal fun EditEntryScreen(
                             shape = entryFieldShape,
                             colors = entryTextFieldColors(),
                         )
-                        EntryCategoryField(category = category, onCategoryChange = { category = it })
+                        EntryCategoryField(
+                            category = category,
+                            onCategoryChange = { next ->
+                                category = next
+                                subCategory = if (subCategory in next.subCategories) {
+                                    subCategory
+                                } else {
+                                    CategoryInference.inferSubCategory(
+                                        category = next,
+                                        occurredAt = date.atTime(entry.occurredAt.toLocalTime()),
+                                        merchant = merchant,
+                                        item = note,
+                                    )
+                                }
+                            },
+                        )
+                        SubCategoryPillRow(
+                            category = category,
+                            selectedSubCategory = subCategory,
+                            onSelectSubCategory = { subCategory = it },
+                            editable = !saving,
+                        )
                         EntryDateField(date = date, onClick = { if (!saving) showDatePicker = true })
                         when (kind) {
                             EntryKind.Expense -> LongTermExpenseField(
@@ -549,6 +590,7 @@ internal fun EditEntryScreen(
                                 merchant = merchant.trim(),
                                 amountFen = fen,
                                 category = category,
+                                subCategory = subCategory.takeIf { it in category.subCategories }.orEmpty(),
                                 occurredAt = date.atTime(entry.occurredAt.toLocalTime()),
                                 note = note.trim(),
                                 kind = kind,
@@ -671,6 +713,7 @@ internal fun ConfirmEntryContent(
     saveError: String? = null,
 ) {
     var category by rememberSaveable(draft) { mutableStateOf(draft.category) }
+    var subCategory by rememberSaveable(draft) { mutableStateOf(draft.subCategory) }
     var note by rememberSaveable(draft) { mutableStateOf(draft.note) }
     var merchant by rememberSaveable(draft) { mutableStateOf(draft.merchant) }
     var isLongTerm by rememberSaveable(draft) { mutableStateOf(draft.amortizationMonths > 1) }
@@ -716,8 +759,26 @@ internal fun ConfirmEntryContent(
         }
         EntryCategoryField(
             category = category,
-            onCategoryChange = { category = it },
+            onCategoryChange = { next ->
+                category = next
+                subCategory = if (subCategory in next.subCategories) {
+                    subCategory
+                } else {
+                    CategoryInference.inferSubCategory(
+                        category = next,
+                        occurredAt = draft.occurredAt,
+                        merchant = merchant,
+                        item = note,
+                    )
+                }
+            },
             suggestion = draft.category,
+        )
+        SubCategoryPillRow(
+            category = category,
+            selectedSubCategory = subCategory,
+            onSelectSubCategory = { subCategory = it },
+            editable = !saving,
         )
         if (draft.kind == EntryKind.Expense) {
             LongTermExpenseField(
@@ -749,6 +810,7 @@ internal fun ConfirmEntryContent(
                     draft.copy(
                         merchant = merchant.trim(),
                         category = category,
+                        subCategory = subCategory.takeIf { it in category.subCategories }.orEmpty(),
                         note = note.trim(),
                         amortizationMonths = months,
                         excludeFromIncome = draft.kind == EntryKind.Income && excludeFromIncome,
@@ -961,6 +1023,50 @@ private fun LongTermExpenseField(
                             color = colors.primary,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubCategoryPillRow(
+    category: Category,
+    selectedSubCategory: String,
+    onSelectSubCategory: (String) -> Unit,
+    editable: Boolean,
+) {
+    val options = category.subCategories
+    if (options.isEmpty()) return
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = if (selectedSubCategory.isBlank()) "子分类（可选，单点切换）" else "子分类 · $selectedSubCategory（再点可取消）",
+            style = type.labelSmall,
+            color = colors.onSurfaceVariant,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            for (option in options) {
+                val isSelected = selectedSubCategory == option
+                VoxelPillButton(
+                    selected = isSelected,
+                    enabled = editable,
+                    onClick = { onSelectSubCategory(if (isSelected) "" else option) },
+                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = option,
+                        style = type.labelSmall.copy(
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                    )
                 }
             }
         }
