@@ -808,4 +808,119 @@ class HistoricalImportTest {
         assertEquals(EntryKind.Refund, refundReminder?.kind)
         assertEquals(1_500L, refundReminder?.amountFen)
     }
+
+    @Test
+    fun notificationParserCoversRealWorldWeChatAndAlipayTemplatesAndBlocksFalsePositives() {
+        // 1. Alipay channel + merchant + trailing account balance noise
+        val channelPay = PaymentNotificationParser.parse(
+            provider = PaymentProvider.Alipay,
+            notificationKey = "rw-1",
+            postTime = 1_765_362_000_000L,
+            titles = listOf("交易提醒"),
+            details = listOf("您于12月10日通过花呗成功向星巴克支付32.00元。当前账户可用余额1280.00元。"),
+        )
+        assertEquals(EntryKind.Expense, channelPay?.kind)
+        assertEquals(3_200L, channelPay?.amountFen)
+        assertEquals("星巴克", channelPay?.merchant)
+        assertEquals(Category.Food, channelPay?.category)
+        assertEquals("饮品咖啡", channelPay?.subCategory)
+
+        // 2. WeChat auto-deduction subscription receipt
+        val autoDeduct = PaymentNotificationParser.parse(
+            provider = PaymentProvider.WeChat,
+            notificationKey = "rw-2",
+            postTime = 1_765_362_100_000L,
+            titles = listOf("扣费成功通知"),
+            details = listOf("您签约的扣费项目已完成自动扣款。\n扣费项目：腾讯视频VIP会员连续包月\n扣费金额：¥19.80"),
+        )
+        assertEquals(EntryKind.Expense, autoDeduct?.kind)
+        assertEquals(1_980L, autoDeduct?.amountFen)
+        assertEquals("腾讯视频VIP会员连续包月", autoDeduct?.merchant)
+        assertEquals(Category.Leisure, autoDeduct?.category)
+
+        // 3. WeChat folded count prefix "[2条]"
+        val folded = PaymentNotificationParser.parse(
+            provider = PaymentProvider.WeChat,
+            notificationKey = "rw-3",
+            postTime = 1_765_362_200_000L,
+            titles = listOf("微信"),
+            details = listOf("[2条]微信支付：已支付 ¥15.50"),
+        )
+        assertEquals(EntryKind.Expense, folded?.kind)
+        assertEquals(1_550L, folded?.amountFen)
+
+        // 4. WeChat transit code auto-deduct
+        val transit = PaymentNotificationParser.parse(
+            provider = PaymentProvider.WeChat,
+            notificationKey = "rw-4",
+            postTime = 1_765_362_300_000L,
+            titles = listOf("腾讯乘车码"),
+            details = listOf("您本次乘车已由微信免密代扣4.00元"),
+        )
+        assertEquals(EntryKind.Expense, transit?.kind)
+        assertEquals(400L, transit?.amountFen)
+
+        // 5. WeChat family card spend
+        val familyCard = PaymentNotificationParser.parse(
+            provider = PaymentProvider.WeChat,
+            notificationKey = "rw-5",
+            postTime = 1_765_362_400_000L,
+            titles = listOf("亲属卡交易提醒"),
+            details = listOf("妈妈使用亲属卡消费了58.00元"),
+        )
+        assertEquals(EntryKind.Expense, familyCard?.kind)
+        assertEquals(5_800L, familyCard?.amountFen)
+        assertEquals("妈妈", familyCard?.merchant)
+
+        // 6. Alipay QR payment received
+        val qrIncome = PaymentNotificationParser.parse(
+            provider = PaymentProvider.Alipay,
+            notificationKey = "rw-6",
+            postTime = 1_765_362_500_000L,
+            titles = listOf("收款通知"),
+            details = listOf("张三通过扫码向你付款10.00元"),
+        )
+        assertEquals(EntryKind.Income, qrIncome?.kind)
+        assertEquals(1_000L, qrIncome?.amountFen)
+        assertEquals("张三", qrIncome?.merchant)
+
+        // 7. Alipay Huabei spend with trailing quota noise
+        val huabei = PaymentNotificationParser.parse(
+            provider = PaymentProvider.Alipay,
+            notificationKey = "rw-7",
+            postTime = 1_765_362_600_000L,
+            titles = listOf("花呗提醒"),
+            details = listOf("本笔交易已使用花呗支付42.00元。本月已消费500.00元，还可使用额度4500.00元。"),
+        )
+        assertEquals(EntryKind.Expense, huabei?.kind)
+        assertEquals(4_200L, huabei?.amountFen)
+
+        // 8. Guards: upcoming renewal warning, Huabei bill statement, and Yuebao internal transfer MUST be ignored
+        val preRenewal = PaymentNotificationParser.parse(
+            provider = PaymentProvider.Alipay,
+            notificationKey = "rw-guard-1",
+            postTime = 1_765_362_700_000L,
+            titles = listOf("扣款预提醒"),
+            details = listOf("您订购的会员服务将于24小时后自动续费，预计扣除19.80元。"),
+        )
+        assertEquals(null, preRenewal)
+
+        val billStatement = PaymentNotificationParser.parse(
+            provider = PaymentProvider.Alipay,
+            notificationKey = "rw-guard-2",
+            postTime = 1_765_362_800_000L,
+            titles = listOf("花呗提醒"),
+            details = listOf("您的花呗本期账单已出账，本期应还金额1200.00元，请及时还款。"),
+        )
+        assertEquals(null, billStatement)
+
+        val yuebaoMove = PaymentNotificationParser.parse(
+            provider = PaymentProvider.Alipay,
+            notificationKey = "rw-guard-3",
+            postTime = 1_765_362_900_000L,
+            titles = listOf("动账通知"),
+            details = listOf("您于12:00成功转入余额宝500.00元。"),
+        )
+        assertEquals(null, yuebaoMove)
+    }
 }

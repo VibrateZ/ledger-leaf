@@ -69,7 +69,8 @@ class PaymentNotificationService : NotificationListenerService() {
             val latest = messaging.messages.lastOrNull() ?: return null
             val sender = latest.person?.name?.toString() ?: return null
             val text = latest.text?.toString() ?: return null
-            if (!PaymentNotificationParser.isPaymentHeading(provider, sender)) return null
+            val isChatTransfer = provider == PaymentProvider.WeChat && PaymentNotificationParser.isWeChatChatTransfer(text)
+            if (!PaymentNotificationParser.isPaymentHeading(provider, sender) && !isChatTransfer) return null
             return PaymentNotificationParser.parse(
                 provider, notificationKey, postTime, listOf(sender), listOf(text),
                 eventTime = latest.timestamp.takeIf { it > 0 } ?: postTime,

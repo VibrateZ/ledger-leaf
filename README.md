@@ -46,7 +46,7 @@
 
 ## 下载安装
 
-前往本仓库的 [Releases](../../releases) 页面下载最新签名 APK（如 `sui-shou-zhang-1.3.2-release.apk`）即可直接安装。
+前往本仓库的 [Releases](../../releases) 页面下载最新签名 APK（如 `sui-shou-zhang-1.3.3-release.apk`）即可直接安装。
 
 - **最低系统要求**：Android 8.0（API 26）及以上（推荐 Android 12+ 以获得完整背景模糊效果）
 - **应用包名**：`com.ledgerleaf.app`
