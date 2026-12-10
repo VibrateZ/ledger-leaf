@@ -660,4 +660,106 @@ class HistoricalImportTest {
         val plan = BillDeduplicator.plan(listOf(parsed.drafts[0]), existingWithoutSub)
         assertEquals("晚餐", plan.backfills.single().newSubCategory)
     }
+
+    @Test
+    fun linkedRefundOffsetsNormalCrossMonthAndLongTermExpensesAccurately() {
+        val novNormal = LedgerEntry(
+            id = 101L,
+            merchant = "盒马鲜生",
+            amountFen = 10_000L, // ¥100 in Nov
+            category = Category.Shopping,
+            occurredAt = LocalDateTime.of(2026, 11, 28, 19, 0),
+            kind = EntryKind.Expense,
+        )
+        val decLinkedRefundForNormal = LedgerEntry(
+            id = 102L,
+            merchant = "朋友转账AA",
+            amountFen = 3_000L, // ¥30 received in Dec, linked to Nov expense
+            category = Category.Shopping,
+            occurredAt = LocalDateTime.of(2026, 12, 2, 10, 0),
+            kind = EntryKind.Refund,
+            refundTargetEntryId = 101L,
+        )
+        val normalEntries = listOf(novNormal, decLinkedRefundForNormal)
+        val novTotals = monthlyTotals(normalEntries, YearMonth.of(2026, 11))
+        val decTotals = monthlyTotals(normalEntries, YearMonth.of(2026, 12))
+        assertEquals(7_000L, novTotals.expenseFen)
+        assertEquals(3_000L, novTotals.refundFen)
+        assertEquals(0L, decTotals.expenseFen)
+        assertEquals(0L, decTotals.incomeFen)
+
+        // Long-term expense: ¥1,200 over 12 months (¥100/mo) with ¥240 linked refund -> ¥80/mo across all 12 months
+        val laptop = LedgerEntry(
+            id = 201L,
+            merchant = "Apple Store",
+            amountFen = 120_000L,
+            category = Category.Shopping,
+            occurredAt = LocalDateTime.of(2026, 11, 10, 14, 0),
+            kind = EntryKind.Expense,
+            amortizationMonths = 12,
+        )
+        val rebate = LedgerEntry(
+            id = 202L,
+            merchant = "国补退差价",
+            amountFen = 24_000L,
+            category = Category.Shopping,
+            occurredAt = LocalDateTime.of(2026, 12, 5, 11, 0),
+            kind = EntryKind.Refund,
+            refundTargetEntryId = 201L,
+        )
+        val longTermEntries = listOf(laptop, rebate)
+        val novLt = monthlyTotals(longTermEntries, YearMonth.of(2026, 11))
+        val decLt = monthlyTotals(longTermEntries, YearMonth.of(2026, 12))
+        assertEquals(8_000L, novLt.expenseFen)
+        assertEquals(8_000L, novLt.longTermShareFen)
+        assertEquals(2_000L, novLt.refundFen)
+        assertEquals(8_000L, decLt.expenseFen)
+        assertEquals(8_000L, decLt.longTermShareFen)
+        assertEquals(2_000L, decLt.refundFen)
+    }
+
+    @Test
+    fun notificationParserCapturesPersonalTransferIncomeAndIgnoresPendingRequests() {
+        val alipayTransfer = PaymentNotificationParser.parse(
+            provider = PaymentProvider.Alipay,
+            notificationKey = "tr-1",
+            postTime = 1_765_270_000_000L,
+            titles = listOf("支付宝"),
+            details = listOf("张三向你转账 50.00元"),
+        )
+        assertEquals(EntryKind.Income, alipayTransfer?.kind)
+        assertEquals(5_000L, alipayTransfer?.amountFen)
+        assertEquals("张三", alipayTransfer?.merchant)
+
+        val weChatServiceTransfer = PaymentNotificationParser.parse(
+            provider = PaymentProvider.WeChat,
+            notificationKey = "tr-2",
+            postTime = 1_765_270_100_000L,
+            titles = listOf("微信支付"),
+            details = listOf("转账到账 ¥36.50\n转账方：李四"),
+        )
+        assertEquals(EntryKind.Income, weChatServiceTransfer?.kind)
+        assertEquals(3_650L, weChatServiceTransfer?.amountFen)
+        assertEquals("李四", weChatServiceTransfer?.merchant)
+
+        val weChatChatTransfer = PaymentNotificationParser.parse(
+            provider = PaymentProvider.WeChat,
+            notificationKey = "tr-3",
+            postTime = 1_765_270_200_000L,
+            titles = listOf("王五"),
+            details = listOf("[转账]已收款 ¥25.00"),
+        )
+        assertEquals(EntryKind.Income, weChatChatTransfer?.kind)
+        assertEquals(2_500L, weChatChatTransfer?.amountFen)
+        assertEquals("王五", weChatChatTransfer?.merchant)
+
+        val pendingTransfer = PaymentNotificationParser.parse(
+            provider = PaymentProvider.WeChat,
+            notificationKey = "tr-4",
+            postTime = 1_765_270_300_000L,
+            titles = listOf("王五"),
+            details = listOf("[转账]朋友向你发起了一笔转账，请确认收款 ¥50.00"),
+        )
+        assertEquals(null, pendingTransfer)
+    }
 }

@@ -84,8 +84,10 @@ class LedgerStore private constructor(context: Context) {
                 category = draft.category,
                 subCategory = draft.subCategory.trim().takeIf { it in draft.category.subCategories }.orEmpty(),
                 note = draft.note.trim(),
-                amortizationMonths = if (original.kind == EntryKind.Expense) draft.amortizationMonths else 0,
-                excludeFromIncome = original.kind == EntryKind.Income && draft.excludeFromIncome,
+                kind = draft.kind,
+                amortizationMonths = if (draft.kind == EntryKind.Expense) draft.amortizationMonths else 0,
+                excludeFromIncome = draft.kind == EntryKind.Income && draft.excludeFromIncome,
+                refundTargetEntryId = if (draft.kind == EntryKind.Refund) draft.refundTargetEntryId else null,
             )
             db.insertOrThrow("ledger_entries", null, confirmedDraft.values())
             db.delete("pending_receipts", "receipt_key = ?", arrayOf(key))
@@ -176,6 +178,9 @@ class LedgerStore private constructor(context: Context) {
         } else 0
         val normalizedExclude = entry.kind == EntryKind.Income && entry.excludeFromIncome
         val normalizedSub = entry.subCategory.trim().takeIf { it in entry.category.subCategories }.orEmpty()
+        val normalizedTargetId = if (entry.kind == EntryKind.Refund && entry.refundTargetEntryId != entry.id) {
+            entry.refundTargetEntryId
+        } else null
         return write(refreshIf = { it }) { db ->
             val values = ContentValues().apply {
                 put("merchant", entry.merchant.trim())
@@ -187,13 +192,19 @@ class LedgerStore private constructor(context: Context) {
                 put("kind", entry.kind.name)
                 put("exclude_from_income", if (normalizedExclude) 1 else 0)
                 put("amortization_months", normalizedMonths)
+                if (normalizedTargetId != null) put("refund_target_entry_id", normalizedTargetId)
+                else putNull("refund_target_entry_id")
             }
             db.update("ledger_entries", values, "id = ?", arrayOf(entry.id.toString())) > 0
         }
     }
 
     suspend fun deleteEntry(entryId: Long): Boolean = write(refreshIf = { it }) { db ->
-        db.delete("ledger_entries", "id = ?", arrayOf(entryId.toString())) > 0
+        db.transaction {
+            val clearLink = ContentValues().apply { putNull("refund_target_entry_id") }
+            db.update("ledger_entries", clearLink, "refund_target_entry_id = ?", arrayOf(entryId.toString()))
+            db.delete("ledger_entries", "id = ?", arrayOf(entryId.toString())) > 0
+        }
     }
 
     private suspend fun <T> write(
@@ -229,7 +240,7 @@ class LedgerStore private constructor(context: Context) {
     }
 }
 
-private class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, "ledgerleaf.db", null, 6) {
+private class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, "ledgerleaf.db", null, 7) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE receipt_keys (receipt_key TEXT PRIMARY KEY NOT NULL)")
         db.execSQL("CREATE TABLE pending_receipts (receipt_key TEXT PRIMARY KEY NOT NULL, $ENTRY_COLUMNS)")
@@ -240,7 +251,7 @@ private class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, "ledg
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..5 && newVersion == 6) {
+        check(oldVersion in 1..6 && newVersion == 7) {
             "Missing ledger database migration from $oldVersion to $newVersion"
         }
         if (oldVersion == 1) createNotificationRevisions(db)
@@ -259,6 +270,10 @@ private class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, "ledg
         if (oldVersion <= 5) {
             db.execSQL("ALTER TABLE pending_receipts ADD COLUMN sub_category TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE ledger_entries ADD COLUMN sub_category TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion <= 6) {
+            db.execSQL("ALTER TABLE pending_receipts ADD COLUMN refund_target_entry_id INTEGER")
+            db.execSQL("ALTER TABLE ledger_entries ADD COLUMN refund_target_entry_id INTEGER")
         }
     }
 
@@ -298,7 +313,8 @@ private class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, "ledg
             trade_ref TEXT NOT NULL DEFAULT '',
             exclude_from_income INTEGER NOT NULL DEFAULT 0,
             amortization_months INTEGER NOT NULL DEFAULT 0,
-            sub_category TEXT NOT NULL DEFAULT ''
+            sub_category TEXT NOT NULL DEFAULT '',
+            refund_target_entry_id INTEGER
         """
     }
 }
@@ -334,6 +350,8 @@ private fun EntryDraft.values() = ContentValues().apply {
     put("exclude_from_income", if (excludeFromIncome) 1 else 0)
     put("amortization_months", amortizationMonths)
     put("sub_category", subCategory.trim().takeIf { it in category.subCategories }.orEmpty())
+    val targetId = if (kind == EntryKind.Refund) refundTargetEntryId else null
+    if (targetId != null) put("refund_target_entry_id", targetId) else putNull("refund_target_entry_id")
 }
 
 private fun Cursor.readDraft() = EntryDraft(
@@ -349,6 +367,9 @@ private fun Cursor.readDraft() = EntryDraft(
     excludeFromIncome = getInt(getColumnIndexOrThrow("exclude_from_income")) != 0,
     amortizationMonths = getInt(getColumnIndexOrThrow("amortization_months")),
     subCategory = string("sub_category"),
+    refundTargetEntryId = getColumnIndexOrThrow("refund_target_entry_id").let { idx ->
+        if (isNull(idx)) null else getLong(idx)
+    },
 )
 
 private fun SQLiteDatabase.readEntries(): List<LedgerEntry> = query(

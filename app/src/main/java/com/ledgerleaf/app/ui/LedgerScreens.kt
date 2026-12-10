@@ -70,6 +70,7 @@ import com.ledgerleaf.app.model.EntryKind
 import com.ledgerleaf.app.model.LedgerEntry
 import com.ledgerleaf.app.model.MonthlyTotals
 import com.ledgerleaf.app.model.formatYuan
+import com.ledgerleaf.app.model.linkedRefundsByTarget
 import com.ledgerleaf.app.model.monthlyTotals
 import com.ledgerleaf.app.ui.theme.LedgerMotion
 import com.ledgerleaf.app.ui.theme.LocalVoxelPalette
@@ -124,6 +125,8 @@ internal fun LedgerScreen(
     val currentMonthTotals = remember(entries, month) {
         monthlyTotals(entries, month)
     }
+    val linkedRefunds = remember(entries) { linkedRefundsByTarget(entries) }
+    val entriesById = remember(entries) { entries.associateBy { it.id } }
     val filteredEntries = remember(entries, appliedCategories) {
         if (appliedCategories.isEmpty()) entries else entries.filter { it.category in appliedCategories }
     }
@@ -319,6 +322,8 @@ internal fun LedgerScreen(
                         date = pageStart,
                         entries = entriesByDate[pageStart].orEmpty(),
                         currentMonth = month,
+                        linkedRefunds = linkedRefunds,
+                        entriesById = entriesById,
                         appliedCategoriesEmpty = appliedCategories.isEmpty(),
                         onLongPressEntry = { entry ->
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -330,6 +335,8 @@ internal fun LedgerScreen(
                         today = today,
                         entriesByDate = entriesByDate,
                         currentMonth = month,
+                        linkedRefunds = linkedRefunds,
+                        entriesById = entriesById,
                         onLongPressEntry = { entry ->
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onEditEntry(entry)
@@ -340,6 +347,8 @@ internal fun LedgerScreen(
                         allEntries = filteredEntries,
                         monthEntries = entriesByMonth[YearMonth.from(pageStart)].orEmpty(),
                         currentMonth = month,
+                        linkedRefunds = linkedRefunds,
+                        entriesById = entriesById,
                         onLongPressEntry = { entry ->
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onEditEntry(entry)
@@ -758,6 +767,8 @@ private fun LedgerRow(
     entry: LedgerEntry,
     period: LedgerPeriod,
     currentMonth: YearMonth,
+    linkedRefundFen: Long = 0L,
+    targetEntry: LedgerEntry? = null,
     onLongPress: () -> Unit,
 ) {
     val type = MaterialTheme.typography
@@ -812,7 +823,11 @@ private fun LedgerRow(
                             contentColor = colors.onPrimaryContainer,
                         )
                         isRefund -> EntryTagPill(
-                            text = "退款冲减",
+                            text = if (targetEntry != null) {
+                                "抵扣·${targetEntry.merchant.ifBlank { targetEntry.category.label }.take(6)}"
+                            } else {
+                                "退款冲减"
+                            },
                             background = voxel.positiveSoft,
                             contentColor = voxel.positiveAccent,
                         )
@@ -820,6 +835,11 @@ private fun LedgerRow(
                             text = "不计入收入",
                             background = voxel.cardAltSurface,
                             contentColor = colors.onSurfaceVariant,
+                        )
+                        linkedRefundFen > 0L -> EntryTagPill(
+                            text = "已抵扣",
+                            background = voxel.positiveSoft,
+                            contentColor = voxel.positiveAccent,
                         )
                     }
                 }
@@ -840,8 +860,9 @@ private fun LedgerRow(
             ) {
                 when {
                     isLongTerm -> {
-                        val monthlyShare = entry.monthlyShareFen(currentMonth)
-                            .takeIf { it > 0L } ?: entry.monthlyShareFen(entry.startMonth)
+                        val monthlyShare = entry.monthlyShareFen(currentMonth, linkedRefundFen)
+                            .takeIf { it > 0L } ?: entry.monthlyShareFen(entry.startMonth, linkedRefundFen)
+                        val netTotal = (entry.amountFen - linkedRefundFen).coerceAtLeast(0L)
                         Text(
                             "−${formatYuan(monthlyShare)}/月",
                             style = type.titleSmall.amount.copy(fontWeight = FontWeight.Bold),
@@ -849,9 +870,9 @@ private fun LedgerRow(
                             textAlign = TextAlign.End,
                         )
                         Text(
-                            "原价 ${formatYuan(entry.amountFen)}",
+                            if (linkedRefundFen > 0L) "折后 ${formatYuan(netTotal)}" else "原价 ${formatYuan(entry.amountFen)}",
                             style = type.labelSmall.amount,
-                            color = colors.onSurfaceVariant,
+                            color = if (linkedRefundFen > 0L) voxel.positiveAccent else colors.onSurfaceVariant,
                             textAlign = TextAlign.End,
                         )
                     }
@@ -863,7 +884,7 @@ private fun LedgerRow(
                             textAlign = TextAlign.End,
                         )
                         Text(
-                            "冲减支出",
+                            if (targetEntry != null) "精准抵扣" else "冲减支出",
                             style = type.labelSmall,
                             color = voxel.positiveAccent.copy(alpha = 0.85f),
                             textAlign = TextAlign.End,
@@ -877,6 +898,21 @@ private fun LedgerRow(
                                 textDecoration = if (isExcludedIncome) TextDecoration.LineThrough else TextDecoration.None,
                             ),
                             color = if (isExcludedIncome) colors.onSurfaceVariant else voxel.positiveAccent,
+                            textAlign = TextAlign.End,
+                        )
+                    }
+                    linkedRefundFen > 0L -> {
+                        val netAmount = (entry.amountFen - linkedRefundFen).coerceAtLeast(0L)
+                        Text(
+                            "−${formatYuan(netAmount)}",
+                            style = type.titleMedium.amount.copy(fontWeight = FontWeight.Bold),
+                            color = colors.onSurface,
+                            textAlign = TextAlign.End,
+                        )
+                        Text(
+                            "原价 ${formatYuan(entry.amountFen)}",
+                            style = type.labelSmall.amount,
+                            color = voxel.positiveAccent,
                             textAlign = TextAlign.End,
                         )
                     }
@@ -920,6 +956,8 @@ private fun DayLedgerPage(
     date: LocalDate,
     entries: List<LedgerEntry>,
     currentMonth: YearMonth,
+    linkedRefunds: Map<Long, Long>,
+    entriesById: Map<Long, LedgerEntry>,
     appliedCategoriesEmpty: Boolean,
     onLongPressEntry: (LedgerEntry) -> Unit,
 ) {
@@ -948,6 +986,8 @@ private fun DayLedgerPage(
                     entry = entry,
                     period = LedgerPeriod.Day,
                     currentMonth = currentMonth,
+                    linkedRefundFen = linkedRefunds[entry.id] ?: 0L,
+                    targetEntry = entry.refundTargetEntryId?.let { entriesById[it] },
                     onLongPress = { onLongPressEntry(entry) },
                 )
             }
@@ -961,6 +1001,8 @@ private fun WeekLedgerPage(
     today: LocalDate,
     entriesByDate: Map<LocalDate, List<LedgerEntry>>,
     currentMonth: YearMonth,
+    linkedRefunds: Map<Long, Long>,
+    entriesById: Map<Long, LedgerEntry>,
     onLongPressEntry: (LedgerEntry) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -975,10 +1017,15 @@ private fun WeekLedgerPage(
         for (offset in 0L..6L) {
             val day = weekStart.plusDays(offset)
             val dayEntries = entriesByDate[day].orEmpty()
-            val dayExpense = dayEntries.filter { it.kind == EntryKind.Expense }.sumOf { it.amountFen }
+            val dayExpense = dayEntries.filter { it.kind == EntryKind.Expense }.sumOf {
+                (it.amountFen - (linkedRefunds[it.id] ?: 0L)).coerceAtLeast(0L)
+            }
+            val dayUnlinkedRefund = dayEntries.filter {
+                it.kind == EntryKind.Refund && (it.refundTargetEntryId == null || entriesById[it.refundTargetEntryId]?.kind != EntryKind.Expense)
+            }.sumOf { it.amountFen }
             val dayRefund = dayEntries.filter { it.kind == EntryKind.Refund }.sumOf { it.amountFen }
             val dayIncome = dayEntries.filter { it.kind == EntryKind.Income && !it.excludeFromIncome }.sumOf { it.amountFen }
-            val netSpend = (dayExpense - dayRefund).coerceAtLeast(0L)
+            val netSpend = (dayExpense - dayUnlinkedRefund).coerceAtLeast(0L)
             val isToday = day == today
             val isExpanded = expandedDayEpoch == day.toEpochDay()
             val topCategories = dayEntries.map { it.category.label }.distinct().take(3).joinToString("、")
@@ -1082,6 +1129,8 @@ private fun WeekLedgerPage(
                                 entry = entry,
                                 period = LedgerPeriod.Day,
                                 currentMonth = currentMonth,
+                                linkedRefundFen = linkedRefunds[entry.id] ?: 0L,
+                                targetEntry = entry.refundTargetEntryId?.let { entriesById[it] },
                                 onLongPress = { onLongPressEntry(entry) },
                             )
                         }
@@ -1098,20 +1147,26 @@ private fun MonthLedgerPage(
     allEntries: List<LedgerEntry>,
     monthEntries: List<LedgerEntry>,
     currentMonth: YearMonth,
+    linkedRefunds: Map<Long, Long>,
+    entriesById: Map<Long, LedgerEntry>,
     onLongPressEntry: (LedgerEntry) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val voxel = LocalVoxelPalette.current
     val totals = remember(allEntries, targetMonth) { monthlyTotals(allEntries, targetMonth) }
-    val categoryGroups = remember(monthEntries) {
+    val categoryGroups = remember(monthEntries, linkedRefunds, entriesById) {
         monthEntries.groupBy { it.category }
             .entries
             .map { (cat, list) ->
-                val spend = list.filter { it.kind == EntryKind.Expense }.sumOf { it.monthlyShareFen(targetMonth) }
-                val refund = list.filter { it.kind == EntryKind.Refund }.sumOf { it.amountFen }
+                val spend = list.filter { it.kind == EntryKind.Expense }
+                    .sumOf { it.monthlyShareFen(targetMonth, linkedRefunds[it.id] ?: 0L) }
+                val unlinkedRefund = list.filter {
+                    it.kind == EntryKind.Refund && (it.refundTargetEntryId == null || entriesById[it.refundTargetEntryId]?.kind != EntryKind.Expense)
+                }.sumOf { it.amountFen }
+                val totalRefund = list.filter { it.kind == EntryKind.Refund }.sumOf { it.amountFen }
                 val income = list.filter { it.kind == EntryKind.Income && !it.excludeFromIncome }.sumOf { it.amountFen }
-                Triple(cat, list, Triple((spend - refund).coerceAtLeast(0L), income, refund))
+                Triple(cat, list, Triple((spend - unlinkedRefund).coerceAtLeast(0L), income, totalRefund))
             }
             .sortedByDescending { (_, _, amounts) -> maxOf(amounts.first, amounts.second) }
     }
@@ -1250,6 +1305,8 @@ private fun MonthLedgerPage(
                                     entry = entry,
                                     period = LedgerPeriod.Month,
                                     currentMonth = currentMonth,
+                                    linkedRefundFen = linkedRefunds[entry.id] ?: 0L,
+                                    targetEntry = entry.refundTargetEntryId?.let { entriesById[it] },
                                     onLongPress = { onLongPressEntry(entry) },
                                 )
                             }
@@ -1276,21 +1333,26 @@ internal fun ReviewScreen(entries: List<LedgerEntry>, modifier: Modifier = Modif
             ?: currentMonth
     }
     val totals = remember(entries, month) { monthlyTotals(entries, month) }
-    val activeExpenseEntries = remember(entries, month) {
-        entries.filter { it.kind == EntryKind.Expense && it.monthlyShareFen(month) > 0L }
+    val linkedRefunds = remember(entries) { linkedRefundsByTarget(entries) }
+    val expenseIds = remember(entries) {
+        entries.asSequence().filter { it.kind == EntryKind.Expense }.map { it.id }.toHashSet()
+    }
+    val activeExpenseEntries = remember(entries, month, linkedRefunds) {
+        entries.filter { it.kind == EntryKind.Expense && it.monthlyShareFen(month, linkedRefunds[it.id] ?: 0L) > 0L }
     }
     val total = totals.expenseFen
     val average = if (activeExpenseEntries.isNotEmpty()) total / activeExpenseEntries.size else 0L
-    val byCategory = remember(entries, month) {
+    val byCategory = remember(entries, month, linkedRefunds, expenseIds) {
         val map = mutableMapOf<Category, Long>()
         for (entry in entries) {
             when (entry.kind) {
                 EntryKind.Expense -> {
-                    val share = entry.monthlyShareFen(month)
+                    val share = entry.monthlyShareFen(month, linkedRefunds[entry.id] ?: 0L)
                     if (share > 0L) map[entry.category] = (map[entry.category] ?: 0L) + share
                 }
                 EntryKind.Refund -> {
-                    if (YearMonth.from(entry.occurredAt) == month) {
+                    val linked = entry.refundTargetEntryId != null && entry.refundTargetEntryId in expenseIds
+                    if (!linked && YearMonth.from(entry.occurredAt) == month) {
                         map[entry.category] = (map[entry.category] ?: 0L) - entry.amountFen
                     }
                 }
@@ -1302,12 +1364,12 @@ internal fun ReviewScreen(entries: List<LedgerEntry>, modifier: Modifier = Modif
             .entries
             .sortedByDescending { it.value }
     }
-    val subByCategory = remember(entries, month) {
+    val subByCategory = remember(entries, month, linkedRefunds, expenseIds) {
         val grouped = mutableMapOf<Category, MutableMap<String, Long>>()
         for (entry in entries) {
             when (entry.kind) {
                 EntryKind.Expense -> {
-                    val share = entry.monthlyShareFen(month)
+                    val share = entry.monthlyShareFen(month, linkedRefunds[entry.id] ?: 0L)
                     if (share > 0L) {
                         val subKey = entry.subCategory.ifBlank { "未细分" }
                         val inner = grouped.getOrPut(entry.category) { mutableMapOf() }
@@ -1315,7 +1377,8 @@ internal fun ReviewScreen(entries: List<LedgerEntry>, modifier: Modifier = Modif
                     }
                 }
                 EntryKind.Refund -> {
-                    if (YearMonth.from(entry.occurredAt) == month) {
+                    val linked = entry.refundTargetEntryId != null && entry.refundTargetEntryId in expenseIds
+                    if (!linked && YearMonth.from(entry.occurredAt) == month) {
                         val subKey = entry.subCategory.ifBlank { "未细分" }
                         val inner = grouped.getOrPut(entry.category) { mutableMapOf() }
                         inner[subKey] = (inner[subKey] ?: 0L) - entry.amountFen

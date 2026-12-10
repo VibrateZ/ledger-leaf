@@ -142,6 +142,9 @@ internal fun LedgerPrototype(
         val scope = rememberCoroutineScope()
         val visible = panel ?: tab
         val ledger = live?.snapshot?.entries ?: demoLedger
+        val expenseCandidates = remember(ledger) {
+            ledger.filter { it.kind == EntryKind.Expense }.sortedByDescending { it.occurredAt }
+        }
         val monthlyBudgetFen = if (live == null) demoBudgetFen else live.snapshot.monthlyBudgetFen
         val firstReceipt = live?.snapshot?.pending?.firstOrNull()
         val pending = firstReceipt?.draft ?: demoPending
@@ -266,6 +269,7 @@ internal fun LedgerPrototype(
                                     panel = null
                                 }
                             },
+                            expenseCandidates = expenseCandidates,
                             saving = writing,
                             saveError = writeError,
                         )
@@ -298,6 +302,9 @@ internal fun LedgerPrototype(
                                         if (panel == LedgerScreenRoute.Edit) {
                                             if (live == null) {
                                                 demoLedger = demoLedger.filterNot { it.id == id }
+                                                    .map { entry ->
+                                                        if (entry.refundTargetEntryId == id) entry.copy(refundTargetEntryId = null) else entry
+                                                    }
                                                 editingEntryId = null
                                                 panel = null
                                             } else {
@@ -315,6 +322,7 @@ internal fun LedgerPrototype(
                                             panel = null
                                         }
                                     },
+                                    expenseCandidates = expenseCandidates,
                                     saving = writing,
                                     saveError = writeError,
                                 )
@@ -509,6 +517,7 @@ internal fun LedgerPrototype(
                 demo = receiptKey == null,
                 saving = writing,
                 saveError = writeError,
+                expenseCandidates = expenseCandidates,
             )
         }
     }

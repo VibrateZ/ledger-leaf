@@ -51,6 +51,7 @@ data class LedgerEntry(
     val excludeFromIncome: Boolean = false,
     val amortizationMonths: Int = 0,
     val subCategory: String = "",
+    val refundTargetEntryId: Long? = null,
 ) {
     val displayCategoryLabel: String
         get() = if (subCategory.isNotBlank()) "${category.label} · $subCategory" else category.label
@@ -65,28 +66,30 @@ data class LedgerEntry(
         get() = if (isLongTermExpense) startMonth.plusMonths((amortizationMonths - 1).toLong()) else startMonth
 
     /**
-     * Exact penny-accurate amortized monthly share for [targetMonth].
-     * First `amountFen % amortizationMonths` months carry +1 fen so the total equals [amountFen] exactly.
+     * Exact penny-accurate amortized monthly share for [targetMonth],
+     * optionally reduced by [linkedRefundFen] targeting this expense.
      */
-    fun monthlyShareFen(targetMonth: YearMonth): Long {
+    fun monthlyShareFen(targetMonth: YearMonth, linkedRefundFen: Long = 0L): Long {
         if (kind != EntryKind.Expense) return 0L
+        val effectiveAmount = (amountFen - linkedRefundFen.coerceAtLeast(0L)).coerceAtLeast(0L)
         val offset = ChronoUnit.MONTHS.between(startMonth, targetMonth)
         if (!isLongTermExpense) {
-            return if (offset == 0L) amountFen else 0L
+            return if (offset == 0L) effectiveAmount else 0L
         }
         if (offset < 0L || offset >= amortizationMonths.toLong()) return 0L
-        val base = amountFen / amortizationMonths
-        val remainder = amountFen % amortizationMonths
+        val base = effectiveAmount / amortizationMonths
+        val remainder = effectiveAmount % amortizationMonths
         return base + if (offset < remainder) 1L else 0L
     }
 
     /** Exact amortized daily cost across the effective date range of a long-term expense. */
-    fun dailyAmortizedFen(): Long {
-        if (!isLongTermExpense) return amountFen
+    fun dailyAmortizedFen(linkedRefundFen: Long = 0L): Long {
+        val effectiveAmount = (amountFen - linkedRefundFen.coerceAtLeast(0L)).coerceAtLeast(0L)
+        if (!isLongTermExpense) return effectiveAmount
         val startDate = occurredAt.toLocalDate()
         val endDate = startDate.plusMonths(amortizationMonths.toLong())
         val days = ChronoUnit.DAYS.between(startDate, endDate).coerceAtLeast(1L)
-        return (amountFen + days / 2L) / days
+        return (effectiveAmount + days / 2L) / days
     }
 
     /** Remaining active months from [referenceMonth] inclusive (0 if already ended). */
@@ -120,6 +123,7 @@ data class EntryDraft(
     val excludeFromIncome: Boolean = false,
     val amortizationMonths: Int = 0,
     val subCategory: String = "",
+    val refundTargetEntryId: Long? = null,
     val pairedWithSkippedFullRefund: Boolean = false,
 ) {
     val displayCategoryLabel: String
@@ -139,7 +143,25 @@ data class EntryDraft(
         excludeFromIncome = excludeFromIncome,
         amortizationMonths = amortizationMonths,
         subCategory = subCategory,
+        refundTargetEntryId = refundTargetEntryId,
     )
+}
+
+/** Sums linked refund amounts targeting each existing [EntryKind.Expense] entry id. */
+fun linkedRefundsByTarget(entries: List<LedgerEntry>): Map<Long, Long> {
+    val expenseIds = entries.asSequence()
+        .filter { it.kind == EntryKind.Expense }
+        .map { it.id }
+        .toHashSet()
+    if (expenseIds.isEmpty()) return emptyMap()
+    val result = mutableMapOf<Long, Long>()
+    for (entry in entries) {
+        val targetId = entry.refundTargetEntryId
+        if (entry.kind == EntryKind.Refund && targetId != null && targetId in expenseIds) {
+            result[targetId] = (result[targetId] ?: 0L) + entry.amountFen
+        }
+    }
+    return result
 }
 
 data class MonthlyTotals(
@@ -158,14 +180,23 @@ data class MonthlyTotals(
 /**
  * Computes calendar-month-scoped income and net expense totals:
  * - Income entries marked [LedgerEntry.excludeFromIncome] are omitted from [MonthlyTotals.incomeFen].
- * - Regular expenses apply strictly to their occurrence month.
- * - Long-term expenses ([LedgerEntry.amortizationMonths] > 1) amortize evenly across their effective months.
- * - Refund entries offset expenses in their occurrence month (clamped at 0) without inflating income.
+ * - Regular expenses apply strictly to their occurrence month (reduced by any refunds linked to them).
+ * - Long-term expenses ([LedgerEntry.amortizationMonths] > 1) amortize their net cost (after linked refunds)
+ *   evenly across their effective months.
+ * - Unlinked refund entries offset expenses in their occurrence month (clamped at 0) without inflating income.
  */
 fun monthlyTotals(entries: List<LedgerEntry>, targetMonth: YearMonth): MonthlyTotals {
+    val linkedRefunds = linkedRefundsByTarget(entries)
+    val expenseIds = entries.asSequence()
+        .filter { it.kind == EntryKind.Expense }
+        .map { it.id }
+        .toHashSet()
+
     var income = 0L
     var grossExpense = 0L
-    var refund = 0L
+    var netBeforeUnlinked = 0L
+    var linkedReductionThisMonth = 0L
+    var unlinkedRefund = 0L
     var longTermShare = 0L
     var longTermCount = 0
     var excludedIncomeCount = 0
@@ -180,29 +211,35 @@ fun monthlyTotals(entries: List<LedgerEntry>, targetMonth: YearMonth): MonthlyTo
                 }
             }
             EntryKind.Expense -> {
-                val share = entry.monthlyShareFen(targetMonth)
-                if (share > 0L) {
-                    grossExpense += share
+                val rawShare = entry.monthlyShareFen(targetMonth, linkedRefundFen = 0L)
+                if (rawShare > 0L) {
+                    val linked = linkedRefunds[entry.id] ?: 0L
+                    val netShare = entry.monthlyShareFen(targetMonth, linkedRefundFen = linked)
+                    grossExpense += rawShare
+                    netBeforeUnlinked += netShare
+                    linkedReductionThisMonth += (rawShare - netShare).coerceAtLeast(0L)
                     if (entry.isLongTermExpense) {
-                        longTermShare += share
-                        longTermCount++
+                        longTermShare += netShare
+                        if (netShare > 0L) longTermCount++
                     }
                 }
             }
             EntryKind.Refund -> {
-                if (entryMonth == targetMonth) {
-                    refund += entry.amountFen
+                val targetId = entry.refundTargetEntryId
+                val isLinkedToExistingExpense = targetId != null && targetId in expenseIds
+                if (!isLinkedToExistingExpense && entryMonth == targetMonth) {
+                    unlinkedRefund += entry.amountFen
                 }
             }
         }
     }
-    val netExpense = (grossExpense - refund).coerceAtLeast(0L)
+    val netExpense = (netBeforeUnlinked - unlinkedRefund).coerceAtLeast(0L)
     return MonthlyTotals(
         month = targetMonth,
         incomeFen = income,
         expenseFen = netExpense,
         grossExpenseFen = grossExpense,
-        refundFen = refund,
+        refundFen = linkedReductionThisMonth + unlinkedRefund,
         longTermShareFen = longTermShare,
         longTermActiveCount = longTermCount,
         excludedIncomeCount = excludedIncomeCount,

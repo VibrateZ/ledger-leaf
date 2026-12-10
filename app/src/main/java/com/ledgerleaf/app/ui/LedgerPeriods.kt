@@ -2,6 +2,7 @@ package com.ledgerleaf.app.ui
 
 import com.ledgerleaf.app.model.EntryKind
 import com.ledgerleaf.app.model.LedgerEntry
+import com.ledgerleaf.app.model.linkedRefundsByTarget
 import com.ledgerleaf.app.model.monthlyTotals
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -121,22 +122,31 @@ internal fun spendingTrend(
         }
     }
 
+    val linkedRefunds = linkedRefundsByTarget(entries)
+    val expenseIds = entries.asSequence()
+        .filter { it.kind == EntryKind.Expense }
+        .map { it.id }
+        .toHashSet()
     val totals = starts.associateWith { 0L }.toMutableMap()
     for (entry in entries) {
         when (entry.kind) {
             EntryKind.Income -> Unit
             EntryKind.Refund -> {
+                val targetId = entry.refundTargetEntryId
+                if (targetId != null && targetId in expenseIds) continue
                 val start = period.startOf(entry.occurredAt.toLocalDate())
                 val current = totals[start] ?: continue
                 totals[start] = current - entry.amountFen
             }
             EntryKind.Expense -> {
+                val linked = linkedRefunds[entry.id] ?: 0L
+                val netAmount = (entry.amountFen - linked).coerceAtLeast(0L)
                 if (!entry.isLongTermExpense) {
                     val start = period.startOf(entry.occurredAt.toLocalDate())
                     val current = totals[start] ?: continue
-                    totals[start] = current + entry.amountFen
+                    totals[start] = current + netAmount
                 } else {
-                    val daily = entry.dailyAmortizedFen()
+                    val daily = entry.dailyAmortizedFen(linked)
                     for (bucketStart in starts) {
                         val activeDays = when (period) {
                             LedgerPeriod.Day -> if (entry.coversDate(bucketStart)) 1L else 0L
