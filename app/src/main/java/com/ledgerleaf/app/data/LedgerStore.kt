@@ -71,27 +71,28 @@ class LedgerStore private constructor(context: Context) {
         }
     }
 
-    suspend fun confirm(key: String, draft: EntryDraft): Boolean = write(refreshIf = { it }) { db ->
-        db.transaction {
-            val original = db.query(
-                "pending_receipts", null, "receipt_key = ?", arrayOf(key), null, null, null,
-            ).use { cursor ->
-                if (cursor.moveToFirst()) cursor.readDraft() else null
-            } ?: return@transaction false
+    suspend fun confirm(key: String, draft: EntryDraft): Boolean {
+        require(draft.amountFen > 0) { "amountFen must be positive" }
+        return write(refreshIf = { it }) { db ->
+            db.transaction {
+                val original = db.query(
+                    "pending_receipts", null, "receipt_key = ?", arrayOf(key), null, null, null,
+                ).use { cursor ->
+                    if (cursor.moveToFirst()) cursor.readDraft() else null
+                } ?: return@transaction false
 
-            val confirmedDraft = original.copy(
-                merchant = draft.merchant.trim(),
-                category = draft.category,
-                subCategory = draft.subCategory.trim().takeIf { it in draft.category.subCategories }.orEmpty(),
-                note = draft.note.trim(),
-                kind = draft.kind,
-                amortizationMonths = if (draft.kind == EntryKind.Expense) draft.amortizationMonths else 0,
-                excludeFromIncome = draft.kind == EntryKind.Income && draft.excludeFromIncome,
-                refundTargetEntryId = if (draft.kind == EntryKind.Refund) draft.refundTargetEntryId else null,
-            )
-            db.insertOrThrow("ledger_entries", null, confirmedDraft.values())
-            db.delete("pending_receipts", "receipt_key = ?", arrayOf(key))
-            true
+                val confirmedDraft = resolveConfirmedDraft(original = original, edited = draft)
+                db.insertOrThrow("ledger_entries", null, confirmedDraft.values())
+                val tradeKey = notificationTradeKeyFor(confirmedDraft.provider, confirmedDraft.tradeRef)
+                if (tradeKey != null) {
+                    val identity = ContentValues().apply { put("receipt_key", tradeKey) }
+                    db.insertWithOnConflict(
+                        "receipt_keys", null, identity, SQLiteDatabase.CONFLICT_IGNORE,
+                    )
+                }
+                db.delete("pending_receipts", "receipt_key = ?", arrayOf(key))
+                true
+            }
         }
     }
 
@@ -238,6 +239,34 @@ class LedgerStore private constructor(context: Context) {
             instance ?: LedgerStore(context.applicationContext).also { instance = it }
         }
     }
+}
+
+/**
+ * Merges user edits from the confirmation sheet onto the original captured [EntryDraft],
+ * preserving intake [EntryDraft.source] provenance while validating and normalizing all editable fields.
+ */
+internal fun resolveConfirmedDraft(original: EntryDraft, edited: EntryDraft): EntryDraft {
+    require(edited.amountFen > 0) { "amountFen must be positive" }
+    val normalizedMonths = if (edited.kind == EntryKind.Expense && edited.amortizationMonths > 1) {
+        edited.amortizationMonths.coerceIn(2, 120)
+    } else 0
+    val normalizedSubCategory = edited.subCategory.trim()
+        .takeIf { it in edited.category.subCategories }
+        .orEmpty()
+    return original.copy(
+        merchant = edited.merchant.trim(),
+        amountFen = edited.amountFen,
+        category = edited.category,
+        subCategory = normalizedSubCategory,
+        occurredAt = edited.occurredAt,
+        note = edited.note.trim(),
+        kind = edited.kind,
+        provider = edited.provider.trim(),
+        tradeRef = edited.tradeRef.trim(),
+        amortizationMonths = normalizedMonths,
+        excludeFromIncome = edited.kind == EntryKind.Income && edited.excludeFromIncome,
+        refundTargetEntryId = if (edited.kind == EntryKind.Refund) edited.refundTargetEntryId else null,
+    )
 }
 
 private class LedgerDatabase(context: Context) : SQLiteOpenHelper(context, "ledgerleaf.db", null, 7) {

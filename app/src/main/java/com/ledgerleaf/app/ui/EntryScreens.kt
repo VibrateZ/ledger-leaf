@@ -45,11 +45,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.getSelectedDate
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +87,7 @@ import com.ledgerleaf.app.ui.theme.VoxelTier
 import com.ledgerleaf.app.ui.theme.amount
 import java.math.BigDecimal
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -91,6 +95,7 @@ import java.time.temporal.ChronoUnit
 
 private val entryFieldShape = SquircleShape(16.dp, 0.72f)
 private val entryLongTermPresets = listOf(2, 3, 6, 12, 24, 36)
+private val entryProviderPresets = listOf("微信支付", "支付宝", "云闪付", "银行卡")
 private val entryCompactMonth = DateTimeFormatter.ofPattern("yyyy年M月")
 
 @Composable
@@ -359,9 +364,7 @@ internal fun EditEntryScreen(
     saveError: String? = null,
 ) {
     val initialAmountText = remember(entry.id, entry.amountFen) {
-        BigDecimal.valueOf(entry.amountFen, 2).stripTrailingZeros().let { bd ->
-            if (bd.scale() < 0) bd.setScale(0).toPlainString() else bd.toPlainString()
-        }
+        formatEditableYuan(entry.amountFen)
     }
     var amountInput by rememberSaveable(entry.id) { mutableStateOf(initialAmountText) }
     var merchant by rememberSaveable(entry.id) { mutableStateOf(entry.merchant) }
@@ -776,11 +779,22 @@ internal fun ConfirmEntryContent(
     saveError: String? = null,
     expenseCandidates: List<LedgerEntry> = emptyList(),
 ) {
+    val initialAmountText = remember(draft.amountFen) { formatEditableYuan(draft.amountFen) }
     var effectiveKind by rememberSaveable(draft) { mutableStateOf(draft.kind) }
+    var amountInput by rememberSaveable(draft) { mutableStateOf(initialAmountText) }
     var category by rememberSaveable(draft) { mutableStateOf(draft.category) }
     var subCategory by rememberSaveable(draft) { mutableStateOf(draft.subCategory) }
     var note by rememberSaveable(draft) { mutableStateOf(draft.note) }
     var merchant by rememberSaveable(draft) { mutableStateOf(draft.merchant) }
+    var dateDay by rememberSaveable(draft) { mutableLongStateOf(draft.occurredAt.toLocalDate().toEpochDay()) }
+    var hour by rememberSaveable(draft) { mutableIntStateOf(draft.occurredAt.hour) }
+    var minute by rememberSaveable(draft) { mutableIntStateOf(draft.occurredAt.minute) }
+    var second by rememberSaveable(draft) { mutableIntStateOf(draft.occurredAt.second) }
+    var provider by rememberSaveable(draft) { mutableStateOf(draft.provider) }
+    var tradeRef by rememberSaveable(draft) { mutableStateOf(draft.tradeRef) }
+    var showSourceDetails by rememberSaveable(draft) { mutableStateOf(false) }
+    var showDatePicker by rememberSaveable(draft) { mutableStateOf(false) }
+    var showTimePicker by rememberSaveable(draft) { mutableStateOf(false) }
     var isLongTerm by rememberSaveable(draft) { mutableStateOf(draft.amortizationMonths > 1) }
     var longTermMonthsInput by rememberSaveable(draft) {
         mutableStateOf(if (draft.amortizationMonths > 1) draft.amortizationMonths.toString() else "12")
@@ -788,42 +802,143 @@ internal fun ConfirmEntryContent(
     var excludeFromIncome by rememberSaveable(draft) { mutableStateOf(draft.excludeFromIncome) }
     var refundTargetId by rememberSaveable(draft) { mutableStateOf(draft.refundTargetEntryId) }
     var showTargetPicker by rememberSaveable(draft) { mutableStateOf(false) }
+
+    val date = LocalDate.ofEpochDay(dateDay)
+    val effectiveOccurredAt = remember(dateDay, hour, minute, second) {
+        LocalDateTime.of(LocalDate.ofEpochDay(dateDay), LocalTime.of(hour, minute, second))
+    }
+    val amountFen = remember(amountInput) { parsePositiveFen(amountInput) }
+    val amountInvalid = amountInput.isNotBlank() && amountFen == null
     val parsedLongTermMonths = longTermMonthsInput.trim().toIntOrNull()?.takeIf { it in 2..120 }
     val longTermInvalid = effectiveKind == EntryKind.Expense && isLongTerm && parsedLongTermMonths == null
+    val hasRecognizedEdits = effectiveKind != draft.kind ||
+        amountFen != draft.amountFen ||
+        merchant.trim() != draft.merchant.trim() ||
+        effectiveOccurredAt != draft.occurredAt ||
+        provider.trim() != draft.provider.trim() ||
+        tradeRef.trim() != draft.tradeRef.trim()
     val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
 
     Column(
         modifier = modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("确认入账", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
-            if (demo) {
-                Text(
-                    "演示确认单 · 使用示例数据",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("确认入账", style = type.titleLarge.copy(fontWeight = FontWeight.Bold))
+                if (demo) {
+                    Text(
+                        "演示确认单 · 使用示例数据",
+                        style = type.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            if (hasRecognizedEdits) {
+                VoxelPillButton(
+                    onClick = {
+                        effectiveKind = draft.kind
+                        amountInput = initialAmountText
+                        merchant = draft.merchant
+                        dateDay = draft.occurredAt.toLocalDate().toEpochDay()
+                        hour = draft.occurredAt.hour
+                        minute = draft.occurredAt.minute
+                        second = draft.occurredAt.second
+                        provider = draft.provider
+                        tradeRef = draft.tradeRef
+                    },
+                    enabled = !saving,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        "还原识别值",
+                        style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.primary,
+                    )
+                }
             }
         }
-        EntrySummary(draft.copy(kind = effectiveKind), demo = demo)
-        if (!demo) {
-            OutlinedTextField(
-                value = merchant,
-                onValueChange = { merchant = it },
-                label = { Text("商户（可选）") },
-                placeholder = { Text("可在这里补填商户") },
-                supportingText = if (draft.merchant.isBlank() && merchant.isBlank()) {
-                    { Text("通知未提供可识别的商户名。") }
-                } else null,
-                enabled = !saving,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                modifier = Modifier.fillMaxWidth(),
-                shape = entryFieldShape,
-                colors = entryTextFieldColors(),
-            )
-        }
+        EntrySummary(
+            draft = draft.copy(
+                kind = effectiveKind,
+                amountFen = amountFen ?: draft.amountFen,
+                merchant = merchant.trim(),
+                occurredAt = effectiveOccurredAt,
+                provider = provider.trim(),
+                tradeRef = tradeRef.trim(),
+            ),
+            demo = demo,
+            amountMissingOrInvalid = amountFen == null,
+            modified = hasRecognizedEdits,
+        )
+        EntryKindSelector(
+            kind = effectiveKind,
+            onKindChange = { next ->
+                effectiveKind = next
+                if (next != EntryKind.Income) excludeFromIncome = false
+                if (next != EntryKind.Refund) refundTargetId = null
+                if (next == EntryKind.Refund && category == Category.Salary) {
+                    category = Category.Other
+                    subCategory = ""
+                }
+            },
+            editable = !saving,
+        )
+        OutlinedTextField(
+            value = amountInput,
+            onValueChange = { amountInput = it },
+            label = { Text("金额") },
+            prefix = { Text("¥", style = type.headlineSmall.amount) },
+            textStyle = type.headlineSmall.amount,
+            supportingText = when {
+                amountInvalid -> {
+                    { Text("请输入大于零且最多两位小数的有效金额") }
+                }
+                amountInput.isBlank() -> {
+                    { Text("金额不能为空") }
+                }
+                amountFen != null && amountFen != draft.amountFen -> {
+                    { Text("原识别金额：${formatYuan(draft.amountFen)}", color = colors.tertiary) }
+                }
+                else -> null
+            },
+            isError = amountInvalid || amountInput.isBlank(),
+            enabled = !saving,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Next,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+            shape = entryFieldShape,
+            colors = entryTextFieldColors(),
+        )
+        OutlinedTextField(
+            value = merchant,
+            onValueChange = { merchant = it },
+            label = { Text("商户（可选）") },
+            placeholder = { Text("可填写或修正商户名称") },
+            supportingText = when {
+                draft.merchant.isBlank() && merchant.isBlank() -> {
+                    { Text("未识别到商户名，可按需补填。") }
+                }
+                draft.merchant.isNotBlank() && merchant.trim() != draft.merchant.trim() -> {
+                    { Text("原识别商户：${draft.merchant}", color = colors.tertiary) }
+                }
+                else -> null
+            },
+            enabled = !saving,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            modifier = Modifier.fillMaxWidth(),
+            shape = entryFieldShape,
+            colors = entryTextFieldColors(),
+        )
         EntryCategoryField(
             category = category,
             onCategoryChange = { next ->
@@ -833,13 +948,14 @@ internal fun ConfirmEntryContent(
                 } else {
                     CategoryInference.inferSubCategory(
                         category = next,
-                        occurredAt = draft.occurredAt,
+                        occurredAt = effectiveOccurredAt,
                         merchant = merchant,
                         item = note,
                     )
                 }
             },
             suggestion = draft.category,
+            enabled = !saving,
         )
         SubCategoryPillRow(
             category = category,
@@ -847,14 +963,24 @@ internal fun ConfirmEntryContent(
             onSelectSubCategory = { subCategory = it },
             editable = !saving,
         )
+        ConfirmDateTimeRow(
+            date = date,
+            hour = hour,
+            minute = minute,
+            originalOccurredAt = draft.occurredAt,
+            modified = effectiveOccurredAt != draft.occurredAt,
+            editable = !saving,
+            onPickDate = { showDatePicker = true },
+            onPickTime = { showTimePicker = true },
+        )
         when (effectiveKind) {
             EntryKind.Expense -> LongTermExpenseField(
                 enabled = isLongTerm,
                 onEnabledChange = { isLongTerm = it },
                 monthsInput = longTermMonthsInput,
                 onMonthsInputChange = { longTermMonthsInput = it },
-                amountFen = draft.amountFen,
-                startDate = draft.occurredAt.toLocalDate(),
+                amountFen = amountFen,
+                startDate = date,
                 editable = !saving,
             )
             EntryKind.Income -> ExcludeFromIncomeField(
@@ -871,7 +997,7 @@ internal fun ConfirmEntryContent(
                 editable = !saving,
             )
             EntryKind.Refund -> RefundOffsetField(
-                refundAmountFen = draft.amountFen,
+                refundAmountFen = amountFen,
                 targetEntry = expenseCandidates.firstOrNull { it.id == refundTargetId },
                 hasCandidates = expenseCandidates.isNotEmpty(),
                 onPickTarget = { showTargetPicker = true },
@@ -885,32 +1011,47 @@ internal fun ConfirmEntryContent(
                 editable = !saving,
             )
         }
-        EntryNoteField(note = note, onNoteChange = { note = it }, maxLines = 3)
+        EntryNoteField(note = note, onNoteChange = { note = it }, maxLines = 3, enabled = !saving)
+        ConfirmSourceMetadataField(
+            sourceLabel = draft.source.label,
+            provider = provider,
+            onProviderChange = { provider = it },
+            tradeRef = tradeRef,
+            onTradeRefChange = { tradeRef = it },
+            expanded = showSourceDetails,
+            onExpandedChange = { showSourceDetails = it },
+            editable = !saving,
+        )
         if (saveError != null) {
-            Text(saveError, style = MaterialTheme.typography.bodySmall, color = colors.error)
+            Text(saveError, style = type.bodySmall, color = colors.error)
         }
         VoxelPrimaryButton(
             onClick = {
+                val fen = amountFen ?: return@VoxelPrimaryButton
                 val months = if (effectiveKind == EntryKind.Expense && isLongTerm) {
                     parsedLongTermMonths ?: return@VoxelPrimaryButton
                 } else 0
                 onConfirm(
                     draft.copy(
                         merchant = merchant.trim(),
+                        amountFen = fen,
                         category = category,
                         subCategory = subCategory.takeIf { it in category.subCategories }.orEmpty(),
+                        occurredAt = effectiveOccurredAt,
                         note = note.trim(),
                         kind = effectiveKind,
+                        provider = provider.trim(),
+                        tradeRef = tradeRef.trim(),
                         amortizationMonths = months,
                         excludeFromIncome = effectiveKind == EntryKind.Income && excludeFromIncome,
                         refundTargetEntryId = if (effectiveKind == EntryKind.Refund) refundTargetId else null,
                     ),
                 )
             },
-            enabled = !saving && !longTermInvalid,
+            enabled = !saving && amountFen != null && !longTermInvalid,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("确认入账", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+            Text("确认入账", style = type.titleSmall.copy(fontWeight = FontWeight.Bold))
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -933,6 +1074,31 @@ internal fun ConfirmEntryContent(
         }
     }
 
+    if (showDatePicker) {
+        EntryDatePicker(
+            date = date,
+            onDismiss = { showDatePicker = false },
+            onSelect = {
+                dateDay = it.toEpochDay()
+                showDatePicker = false
+            },
+        )
+    }
+
+    if (showTimePicker) {
+        EntryTimePickerDialog(
+            initialHour = hour,
+            initialMinute = minute,
+            onDismiss = { showTimePicker = false },
+            onSelect = { pickedHour, pickedMinute ->
+                hour = pickedHour
+                minute = pickedMinute
+                second = 0
+                showTimePicker = false
+            },
+        )
+    }
+
     if (showTargetPicker) {
         ExpenseTargetPickerSheet(
             candidates = expenseCandidates,
@@ -949,8 +1115,14 @@ internal fun ConfirmEntryContent(
 }
 
 @Composable
-private fun EntrySummary(draft: EntryDraft, demo: Boolean) {
+private fun EntrySummary(
+    draft: EntryDraft,
+    demo: Boolean,
+    amountMissingOrInvalid: Boolean = false,
+    modified: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
     val voxel = LocalVoxelPalette.current
     val source = draft.source.label
     val sourceDetails = if (draft.provider.isBlank()) source else "${draft.provider} · $source"
@@ -962,18 +1134,43 @@ private fun EntrySummary(draft: EntryDraft, demo: Boolean) {
         extrusion = 3.dp,
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (demo) Text(draft.merchant, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = draft.merchant.ifBlank { "未命名商户" },
+                    style = type.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (draft.merchant.isBlank()) colors.onSurfaceVariant else colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (modified) {
+                    Text(
+                        text = "已核改",
+                        style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.primary,
+                    )
+                }
+            }
             val amountPrefix = when (draft.kind) {
                 EntryKind.Expense -> "−"
                 EntryKind.Income, EntryKind.Refund -> "+"
             }
-            val amountColor = when (draft.kind) {
-                EntryKind.Expense -> colors.onSurface
-                EntryKind.Income, EntryKind.Refund -> voxel.positiveAccent
+            val amountColor = when {
+                amountMissingOrInvalid -> colors.error
+                draft.kind == EntryKind.Expense -> colors.onSurface
+                else -> voxel.positiveAccent
             }
             Text(
-                amountPrefix + formatYuan(draft.amountFen),
-                style = MaterialTheme.typography.headlineLarge.amount.copy(fontWeight = FontWeight.ExtraBold),
+                text = if (amountMissingOrInvalid) "待输入有效金额" else amountPrefix + formatYuan(draft.amountFen),
+                style = if (amountMissingOrInvalid) {
+                    type.titleLarge.copy(fontWeight = FontWeight.Bold)
+                } else {
+                    type.headlineLarge.amount.copy(fontWeight = FontWeight.ExtraBold)
+                },
                 color = amountColor,
             )
             HorizontalDivider(color = voxel.outline.copy(alpha = 0.25f))
@@ -986,7 +1183,221 @@ private fun EntrySummary(draft: EntryDraft, demo: Boolean) {
                 },
             )
             EntryDetail(label = "来源", detail = sourceDetails)
-            EntryDetail(label = if (demo) "时间" else "通知时间", detail = draft.occurredAt.format(transactionDateTimeFormat))
+            EntryDetail(
+                label = if (demo) "时间" else "交易时间",
+                detail = draft.occurredAt.format(confirmDateTimeFormat),
+            )
+            if (draft.tradeRef.isNotBlank()) {
+                EntryDetail(label = "单号", detail = draft.tradeRef)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmDateTimeRow(
+    date: LocalDate,
+    hour: Int,
+    minute: Int,
+    originalOccurredAt: LocalDateTime,
+    modified: Boolean,
+    editable: Boolean,
+    onPickDate: () -> Unit,
+    onPickTime: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            VoxelSurface(
+                modifier = Modifier.weight(1.35f),
+                shape = entryFieldShape,
+                tier = VoxelTier.Subtle,
+                extrusion = 2.dp,
+                onClick = if (editable) onPickDate else null,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = VoxelIcons.Calendar,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text("日期", style = type.labelSmall, color = colors.onSurfaceVariant)
+                        Text(
+                            date.format(entryDateFormat),
+                            style = type.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            VoxelSurface(
+                modifier = Modifier.weight(0.9f),
+                shape = entryFieldShape,
+                tier = VoxelTier.Subtle,
+                extrusion = 2.dp,
+                onClick = if (editable) onPickTime else null,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text("时间", style = type.labelSmall, color = colors.onSurfaceVariant)
+                        Text(
+                            LocalTime.of(hour, minute).format(entryTimeFormat),
+                            style = type.bodyMedium.amount.copy(fontWeight = FontWeight.Medium),
+                            maxLines = 1,
+                        )
+                    }
+                    Icon(
+                        imageVector = VoxelIcons.Edit,
+                        contentDescription = "修改时间",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+        if (modified) {
+            Text(
+                text = "原识别时间：${originalOccurredAt.format(confirmDateTimeFormat)}",
+                style = type.labelSmall,
+                color = colors.tertiary,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ConfirmSourceMetadataField(
+    sourceLabel: String,
+    provider: String,
+    onProviderChange: (String) -> Unit,
+    tradeRef: String,
+    onTradeRefChange: (String) -> Unit,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    editable: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    val voxel = LocalVoxelPalette.current
+    val summaryText = buildString {
+        append(provider.trim().ifBlank { "未填写支付渠道" })
+        append(" · ")
+        append(sourceLabel)
+        if (tradeRef.isNotBlank()) append(" · 单号已填")
+    }
+
+    VoxelSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = VoxelShapes.Control,
+        tier = VoxelTier.Subtle,
+        extrusion = 2.dp,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("来源与单号", style = type.titleSmall.copy(fontWeight = FontWeight.Bold))
+                    Text(
+                        summaryText,
+                        style = type.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                VoxelPillButton(
+                    selected = expanded,
+                    enabled = editable,
+                    onClick = { onExpandedChange(!expanded) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        if (expanded) "收起" else "编辑",
+                        style = type.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HorizontalDivider(color = voxel.outline.copy(alpha = 0.2f))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        for (preset in entryProviderPresets) {
+                            val selected = provider.trim() == preset
+                            VoxelPillButton(
+                                selected = selected,
+                                enabled = editable,
+                                onClick = { onProviderChange(if (selected) "" else preset) },
+                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    preset,
+                                    style = type.labelSmall.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = provider,
+                        onValueChange = onProviderChange,
+                        label = { Text("支付渠道（可选）") },
+                        placeholder = { Text("例如 微信支付 / 支付宝 / 云闪付") },
+                        enabled = editable,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        shape = entryFieldShape,
+                        colors = entryTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = tradeRef,
+                        onValueChange = onTradeRefChange,
+                        label = { Text("交易单号（可选，用于查重）") },
+                        placeholder = { Text("误识别时可修正或清空") },
+                        trailingIcon = if (tradeRef.isNotBlank() && editable) {
+                            {
+                                TextButton(onClick = { onTradeRefChange("") }) {
+                                    Text("清空", style = type.labelSmall)
+                                }
+                            }
+                        } else null,
+                        enabled = editable,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        shape = entryFieldShape,
+                        colors = entryTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
     }
 }
@@ -1487,11 +1898,13 @@ private fun ExpenseTargetPickerSheet(
 private fun EntryKindSelector(
     kind: EntryKind,
     onKindChange: (EntryKind) -> Unit,
+    editable: Boolean = true,
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         EntryKind.entries.forEach { option ->
             VoxelPillButton(
                 selected = kind == option,
+                enabled = editable,
                 onClick = { onKindChange(option) },
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
             ) {
@@ -1514,18 +1927,20 @@ private fun EntryCategoryField(
     category: Category,
     onCategoryChange: (Category) -> Unit,
     suggestion: Category? = null,
+    enabled: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val voxel = LocalVoxelPalette.current
     ExposedDropdownMenuBox(
-        expanded = expanded,
-        onExpandedChange = { expanded = it },
+        expanded = expanded && enabled,
+        onExpandedChange = { if (enabled) expanded = it },
     ) {
         OutlinedTextField(
             value = category.label,
             onValueChange = {},
             readOnly = true,
+            enabled = enabled,
             label = { Text("分类") },
             leadingIcon = {
                 Icon(
@@ -1588,11 +2003,13 @@ private fun EntryNoteField(
     note: String,
     onNoteChange: (String) -> Unit,
     maxLines: Int = 4,
+    enabled: Boolean = true,
 ) {
     OutlinedTextField(
         value = note,
         onValueChange = onNoteChange,
         label = { Text("备注（选填）") },
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth(),
         minLines = 2,
         maxLines = maxLines,
@@ -1659,6 +2076,49 @@ private fun EntryDatePicker(
     ) {
         DatePicker(state = state)
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EntryTimePickerDialog(
+    initialHour: Int,
+    initialMinute: Int,
+    onDismiss: () -> Unit,
+    onSelect: (hour: Int, minute: Int) -> Unit,
+) {
+    val state = rememberTimePickerState(
+        initialHour = initialHour,
+        initialMinute = initialMinute,
+        is24Hour = true,
+    )
+    val voxel = LocalVoxelPalette.current
+    val colors = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = VoxelShapes.Hero,
+        containerColor = voxel.cardSurface,
+        titleContentColor = colors.onSurface,
+        tonalElevation = 0.dp,
+        title = { Text("选择时间", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)) },
+        text = {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                TimePicker(state = state)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSelect(state.hour, state.minute) }) {
+                Text("确定")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
 }
 
 @Composable
@@ -1735,7 +2195,14 @@ private fun entryTextFieldColors(): androidx.compose.material3.TextFieldColors {
 
 private val currencyInput = Regex("""(?:[0-9]+(?:\.[0-9]{0,2})?|\.[0-9]{1,2})""")
 private val entryDateFormat = DateTimeFormatter.ofPattern("yyyy年M月d日")
+private val entryTimeFormat = DateTimeFormatter.ofPattern("HH:mm")
+private val confirmDateTimeFormat = DateTimeFormatter.ofPattern("yyyy年M月d日 HH:mm")
 private val transactionDateTimeFormat = DateTimeFormatter.ofPattern("M月d日 HH:mm")
+
+private fun formatEditableYuan(fen: Long): String =
+    BigDecimal.valueOf(fen, 2).stripTrailingZeros().let { bd ->
+        if (bd.scale() < 0) bd.setScale(0).toPlainString() else bd.toPlainString()
+    }
 
 private fun parsePositiveFen(input: String): Long? {
     val text = input.trim()
